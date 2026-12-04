@@ -1,0 +1,517 @@
+from datetime import datetime
+from difflib import get_close_matches
+import hashlib
+import html
+import io
+import json
+import math
+import os
+import re
+import time
+import zipfile
+import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
+import pandas as pd
+from pulp import PULP_CBC_CMD, LpStatus, LpMaximize, LpProblem, LpVariable, lpSum
+import streamlit as st
+from xhtml2pdf import pisa
+
+# ==========================================
+# SAYFA AYARLARI & AKADEMİK TEMA
+# ==========================================
+st.set_page_config(
+    page_title="Global MUN Allocation & ILP Optimization System",
+    page_icon="🌐",
+    layout="wide",
+)
+
+st.title("🌐 Global MUN Capacity & Preference Optimization System")
+st.caption("Lexicographic Integer Linear Programming (PuLP ILP) vs. Classical Greedy Baseline | TÜBİTAK Araştırma Projesi")
+
+# ==========================================
+# 1. SABİTLER, KATSAYILAR & YARDIMCI FONKSİYONLAR
+# ==========================================
+AWARD_WEIGHTS = {"best delegate": 18, "outstanding delegate": 7, "honorable mention": 2}
+EXEC_TEAM_MULTIPLIER = 2.5
+CHAIRBOARD_MULTIPLIER = 2.0
+ADMIN_PRESS_MULTIPLIER = 0.8
+UNI_MULTIPLIER = 1.5
+UNI_TRAIN_MULTIPLIER = 1.25
+HS_MULTIPLIER = 1.0
+
+EXEC_PATTERN = re.compile(
+    r"\b(?:exec|executive(?:\s+team)?|secretary[\s-]+general|deputy\s+secretary(?:\s+general)?|"
+    r"director[\s-]+general|deputy\s+director(?:\s+general)?|under[\s-]+secretary(?:\s+general)?|"
+    r"sg|dsg|dg|ddg|usg|head\s+of(?:\s+[a-z]+)?)\b",
+    re.IGNORECASE,
+)
+CHAIR_PATTERN = re.compile(
+    r"\b(?:chair|chairboard|co[\s-]?chair|president\s+chair|deputy\s+chair|head\s+chair|academic\s+board|acad)\b",
+    re.IGNORECASE,
+)
+ADMIN_PRESS_PATTERN = re.compile(
+    r"\b(?:admin|press|media|staff|page|runner|photographer|journalist)\b",
+    re.IGNORECASE,
+)
+
+AI_BUZZWORDS = [
+    "delve", "testament", "tapestry", "paramount", "foster", "pivotal",
+    "keen interest", "moreover", "furthermore", "in conclusion", "ever-evolving",
+    "landscape", "crucial role", "nuanced", "comprehensive", "unwavering",
+    "underscore", "multifaceted", "realm", "beacon", "synergy", "embark"
+]
+
+COMMITTEES = {
+    "HCC": {
+        "agenda": "OPERATION VALKYRIE (1944): THE INTERNAL COLLAPSE OF THE THIRD REICH",
+        "min_score": 35, "max_capacity": 12, "difficulty_weight": 1.6,
+        "ranked_countries": [
+            ("CLAUS VON STAUFFENBERG", 50), ("HEINRICH HIMMLER", 48), ("ERWIN ROMMEL", 46),
+            ("HERMANN GORING", 45), ("JOSEPH GOEBBELS", 44), ("LUDWIG BECK", 42),
+            ("WILHELM KEITEL", 40), ("FRIEDRICH FROMM", 39), ("ERICH HOEPNER", 38),
+            ("CARL GOERDELER", 37), ("ALBERT SPEER", 36), ("HENNING VON TRESCKOW", 35),
+        ],
+    },
+    "H-UNSC": {
+        "agenda": "THE CUBAN MISSILE CRISIS OF 1962: PREVENTING GLOBAL NUCLEAR ESCALATION",
+        "min_score": 30, "max_capacity": 10, "difficulty_weight": 1.5,
+        "ranked_countries": [
+            ("USA", 48), ("USSR", 48), ("CHINA", 42), ("CUBA", 40), ("TURKIYE", 35),
+            ("UK", 35), ("FRANCE", 34), ("ITALY", 33), ("WEST GERMANY", 32), ("POLAND", 30),
+            ("EAST GERMANY", 30), ("INDIA", 30), ("EGYPT", 30), ("GHANA", 30), ("VENEZUELA", 30),
+        ],
+    },
+    "NATO": {
+        "agenda": "HYBRID WARFARE IN THE BALTIC SEA AND CRITICAL UNDERSEA INFRASTRUCTURE DEFENSE (SEMI-CRISIS)",
+        "min_score": 20, "max_capacity": 20, "difficulty_weight": 1.35,
+        "ranked_countries": [
+            ("USA", 44), ("UK", 40), ("TURKIYE", 38), ("FRANCE", 38), ("GERMANY", 36),
+            ("POLAND", 34), ("FINLAND", 32), ("SWEDEN", 32), ("NORWAY", 30), ("ESTONIA", 28),
+            ("LATVIA", 28), ("LITHUANIA", 28), ("ITALY", 26), ("CANADA", 26), ("NETHERLANDS", 24),
+            ("SPAIN", 24), ("ROMANIA", 22), ("GREECE", 22), ("DENMARK", 20), ("BELGIUM", 20),
+        ],
+    },
+    "DISEC": {
+        "agenda": "PREVENTING THE WEAPONIZATION OF OUTER SPACE AND REGULATING AUTONOMOUS DRONE WARFARE",
+        "min_score": 0, "max_capacity": 30, "difficulty_weight": 1.2,
+        "ranked_countries": [
+            ("USA", 46), ("RUSSIA", 46), ("CHINA", 44), ("ISRAEL", 40), ("IRAN", 38),
+            ("NORTH KOREA", 38), ("UK", 34), ("FRANCE", 34), ("TURKIYE", 28), ("PAKISTAN", 28),
+            ("INDIA", 25), ("SAUDI ARABIA", 22), ("GERMANY", 20), ("UKRAINE", 18), ("JAPAN", 15),
+            ("SOUTH KOREA", 14), ("EGYPT", 12), ("SYRIA", 12), ("POLAND", 10), ("AUSTRALIA", 8),
+            ("BRAZIL", 6), ("SOUTH AFRICA", 6), ("CANADA", 4), ("ARGENTINA", 4), ("MEXICO", 0),
+            ("INDONESIA", 0), ("NIGERIA", 0), ("SWEDEN", 0), ("VIETNAM", 0), ("IRELAND", 0),
+        ],
+    },
+    "SOCHUM": {
+        "agenda": "PROTECTING THE RIGHTS OF INTERNALLY DISPLACED PERSONS AND REGULATING AI-DRIVEN SURVEILLANCE",
+        "min_score": 0, "max_capacity": 30, "difficulty_weight": 1.0,
+        "ranked_countries": [
+            ("USA", 42), ("CHINA", 42), ("RUSSIA", 38), ("SAUDI ARABIA", 34), ("IRAN", 30),
+            ("TURKIYE", 28), ("QATAR", 24), ("AFGHANISTAN", 22), ("MYANMAR", 20), ("GERMANY", 18),
+            ("FRANCE", 18), ("UK", 16), ("JAPAN", 14), ("BRAZIL", 12), ("CANADA", 10),
+            ("MEXICO", 8), ("SOUTH AFRICA", 8), ("INDIA", 6), ("AUSTRALIA", 6), ("EGYPT", 4),
+            ("HUNGARY", 4), ("VENEZUELA", 4), ("NIGERIA", 0), ("SWEDEN", 0), ("INDONESIA", 0),
+            ("KENYA", 0), ("NORWAY", 0), ("PAKISTAN", 0), ("CHILE", 0), ("NEW ZEALAND", 0),
+        ],
+    },
+    "UNODC": {
+        "agenda": "COMBATING TRANSNATIONAL ILLICIT DRUG CARTELS AND ILLICIT FINANCIAL FLOWS VIA CRYPTOCURRENCY",
+        "min_score": 0, "max_capacity": 30, "difficulty_weight": 0.8,
+        "ranked_countries": [
+            ("USA", 42), ("MEXICO", 38), ("COLOMBIA", 35), ("CHINA", 32), ("NETHERLANDS", 28),
+            ("UK", 26), ("TURKIYE", 24), ("AFGHANISTAN", 22), ("MYANMAR", 22), ("PERU", 18),
+            ("BOLIVIA", 18), ("ITALY", 15), ("SPAIN", 14), ("IRAN", 12), ("RUSSIA", 12),
+            ("GERMANY", 10), ("FRANCE", 10), ("THAILAND", 8), ("ECUADOR", 8), ("AUSTRALIA", 5),
+            ("CANADA", 5), ("SOUTH AFRICA", 3), ("BRAZIL", 3), ("NIGERIA", 0), ("JAPAN", 0),
+            ("SINGAPORE", 0), ("PORTUGAL", 0), ("MOROCCO", 0), ("PANAMA", 0), ("PHILIPPINES", 0),
+        ],
+    },
+}
+
+DEFAULT_UNI_MUNS = {"ITUMUN", "BOGAZICIMUN", "MUNDP"}
+DEFAULT_UNI_TRAINS = {"BOUNTRAIN", "HASTRAIN", "ITUMUNTRAIN"}
+
+
+def sanitize_filename(name, prefix_id=None):
+    tr_map = str.maketrans("İıĞğÜüŞşÖöÇç", "IiGgUuSsOoCc")
+    ascii_name = (name or "Delegate").strip().translate(tr_map)
+    clean = re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_name).strip("_") or "Delegate"
+    return f"{prefix_id}_{clean}" if prefix_id is not None else clean
+
+
+def compute_sha256_text(text_data):
+    return hashlib.sha256(text_data.encode("utf-8")).hexdigest()
+
+
+def normalize_conf_name(name):
+    if not isinstance(name, str):
+        return ""
+    tr_map = str.maketrans("İıĞğÜüŞşÖöÇç", "IIGGUUSSOOCC")
+    clean = name.translate(tr_map).upper()
+    clean = re.sub(r"['’]?\d{2,4}", "", clean)
+    return re.sub(r"[^A-Z]", "", clean).strip()
+
+
+def analyze_motivation_letter(text):
+    if not isinstance(text, str) or len(text.strip()) < 30:
+        return 0, 0.90, "Insufficient / Too Short (0.90x Penalty)"
+    clean_text = text.strip()
+    words = re.findall(r"\b[a-zA-ZçğıöşüÇĞİÖŞÜ']+\b", clean_text.lower())
+    sentences = [s.strip() for s in re.split(r"[.!?]+", clean_text) if len(s.strip()) > 2]
+    if len(words) < 15:
+        return 0, 0.90, "Too Short (<15 words) (0.90x Penalty)"
+
+    ttr = len(set(words)) / len(words)
+    ttr_ai_score = max(0.0, min(100.0, (0.78 - ttr) * 220))
+    if len(sentences) > 1:
+        sent_lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
+        mean_len = sum(sent_lengths) / len(sent_lengths)
+        std_dev = math.sqrt(sum((x - mean_len) ** 2 for x in sent_lengths) / len(sent_lengths))
+        burstiness_ai_score = max(0.0, min(100.0, (8.5 - std_dev) * 14))
+    else:
+        burstiness_ai_score = 50.0
+
+    buzz_hits = sum(1 for bw in AI_BUZZWORDS if bw in clean_text.lower())
+    buzz_ai_score = min(100.0, buzz_hits * 18.0)
+    ai_percentage = max(2, min(99, int(round((burstiness_ai_score * 0.45) + (buzz_ai_score * 0.35) + (ttr_ai_score * 0.20)))))
+
+    if ai_percentage <= 25:
+        return ai_percentage, 1.15, f"%{ai_percentage} AI (Human / Original - 1.15x Bonus)"
+    elif ai_percentage <= 50:
+        return ai_percentage, 1.00, f"%{ai_percentage} AI (Acceptable - 1.00x Neutral)"
+    elif ai_percentage <= 75:
+        return ai_percentage, 0.85, f"%{ai_percentage} AI (High AI Probability - 0.85x Penalty)"
+    return ai_percentage, 0.65, f"%{ai_percentage} AI (AI Generated - 0.65x Heavy Penalty)"
+
+
+def detect_staff_role(tag_text):
+    if not tag_text:
+        return None
+    if EXEC_PATTERN.search(tag_text):
+        return "exec"
+    if CHAIR_PATTERN.search(tag_text):
+        return "chair"
+    if ADMIN_PRESS_PATTERN.search(tag_text):
+        return "admin_press"
+    return None
+
+
+def get_conference_multiplier(conf_name, staff_role=None):
+    if staff_role == "exec":
+        return EXEC_TEAM_MULTIPLIER, "Executive Team"
+    if staff_role == "chair":
+        return CHAIRBOARD_MULTIPLIER, "Chairboard"
+    if staff_role == "admin_press":
+        return ADMIN_PRESS_MULTIPLIER, "Admin / Press"
+    clean_conf = normalize_conf_name(conf_name)
+    if clean_conf in DEFAULT_UNI_TRAINS or "TRAIN" in clean_conf:
+        return UNI_TRAIN_MULTIPLIER, "University Training"
+    if clean_conf in DEFAULT_UNI_MUNS:
+        return UNI_MULTIPLIER, "University"
+    return HS_MULTIPLIER, "High School"
+
+
+def calculate_experience_score(w_exp):
+    if w_exp <= 3:
+        return w_exp * 4
+    elif w_exp <= 7:
+        return 12 + ((w_exp - 3) * 2)
+    return 20 + ((w_exp - 7) * 1)
+
+
+def match_preference(user_pref):
+    if not isinstance(user_pref, str) or not user_pref.strip():
+        return ""
+    clean_input = user_pref.strip().upper()
+    valid_names = list(COMMITTEES.keys())
+    if clean_input in valid_names:
+        return clean_input
+    matches = get_close_matches(clean_input, valid_names, n=1, cutoff=0.4)
+    return matches[0] if matches else ""
+
+
+def parse_delegates_df(df):
+    shared_mot = ""
+    if "Motivation Letter" in df.columns:
+        valid = [str(v).strip() for v in df["Motivation Letter"].dropna() if str(v).strip() and str(v).strip().lower() != "nan"]
+        if valid:
+            shared_mot = valid[0]
+
+    ai_pct, mot_mult, ai_status = analyze_motivation_letter(shared_mot)
+    delegates = []
+    for idx, row in df.iterrows():
+        d_id = idx + 1
+        d_name = str(row.get("Full Name", f"Delegate #{d_id}")).strip()
+        p1 = match_preference(str(row.get("Pref 1", "")))
+        p2 = match_preference(str(row.get("Pref 2", "")))
+        p3 = match_preference(str(row.get("Pref 3", "")))
+
+        confs_raw = str(row.get("Conferences", ""))
+        conf_items = [c.strip() for c in confs_raw.split("|") if c.strip() and c.strip().lower() != "nan"]
+
+        exec_cnt = chair_cnt = admin_cnt = uni_cnt = train_cnt = early_bonus = 0
+        w_exp = award_score = 0.0
+        awards_list, history_list = [], []
+
+        for order_idx, item in enumerate(conf_items, 1):
+            aw_clean = ""
+            if "(" in item and item.endswith(")"):
+                c_part, a_part = item.rsplit("(", 1)
+                conf_name, aw_clean = c_part.strip(), a_part[:-1].strip().lower()
+            else:
+                conf_name = item.strip()
+
+            role = detect_staff_role(aw_clean)
+            mult, tag = get_conference_multiplier(conf_name, role)
+            w_exp += mult
+            history_list.append(f"{conf_name} [{tag}]")
+
+            if tag == "Executive Team": exec_cnt += 1
+            elif tag == "Chairboard": chair_cnt += 1
+            elif tag == "Admin / Press": admin_cnt += 1
+            elif tag == "University": uni_cnt += 1
+            elif tag == "University Training": train_cnt += 1
+
+            if role is None and aw_clean in AWARD_WEIGHTS:
+                award_score += AWARD_WEIGHTS[aw_clean] * mult
+                awards_list.append(f"{aw_clean.title()} @ {conf_name}")
+                if aw_clean == "best delegate":
+                    early_bonus += 10 if order_idx <= 2 else (5 if order_idx <= 4 else 0)
+
+        exp_s = round(calculate_experience_score(w_exp), 2)
+        aw_s = round(award_score, 2)
+        raw_s = round(exp_s + aw_s + early_bonus, 2)
+        final_s = round(raw_s * mot_mult, 2)
+
+        delegates.append({
+            "id": d_id, "name": d_name, "exp_count": len(conf_items),
+            "exec_exp_count": exec_cnt, "chair_exp_count": chair_cnt, "admin_press_count": admin_cnt,
+            "uni_exp_count": uni_cnt, "uni_train_count": train_cnt,
+            "conf_history": ", ".join(history_list) if history_list else "None",
+            "awards": ", ".join(awards_list) if awards_list else "No Awards",
+            "ai_pct": ai_pct, "ai_status": ai_status, "mot_mult": mot_mult,
+            "score": final_s,
+            "breakdown": f"Exp: {exp_s} + Award: {aw_s} + Early: {early_bonus} | Raw: {raw_s} x AI({mot_mult}) = {final_s}",
+            "prefs": [p1.lower(), p2.lower(), p3.lower()],
+        })
+    return delegates, ai_status
+
+
+def solve_both_models(delegates_data):
+    max_countries = max(len(c["ranked_countries"]) for c in COMMITTEES.values())
+    max_diff = max(c["difficulty_weight"] for c in COMMITTEES.values())
+    step = max(50, math.ceil(max_countries * max_diff) + 2)
+    P4, P3, P2, P1 = 1, step, step**2, step**3
+
+    # 1. GREEDY BASELINE
+    t0 = time.perf_counter()
+    sorted_dels = sorted(delegates_data, key=lambda x: x["score"], reverse=True)
+    occ = {c: set() for c in COMMITTEES}
+    g_p1 = g_p2 = g_p3 = g_fb = 0
+    g_obj = 0.0
+
+    for d in sorted_dels:
+        score, prefs = d["score"], d["prefs"]
+        ordered = list(dict.fromkeys([c for p in prefs for c in COMMITTEES if c.lower() == p] + list(COMMITTEES.keys())))
+        assigned = False
+        for cname in ordered:
+            cinfo = COMMITTEES[cname]
+            if len(occ[cname]) >= cinfo["max_capacity"] or score < cinfo["min_score"]:
+                continue
+            tot_c = len(cinfo["ranked_countries"])
+            for idx, (country, min_cs) in enumerate(cinfo["ranked_countries"]):
+                if country not in occ[cname] and score >= min_cs:
+                    occ[cname].add(country)
+                    assigned = True
+                    cc = cname.lower()
+                    if cc == prefs[0]: g_p1 += 1; cw = P1
+                    elif cc == prefs[1]: g_p2 += 1; cw = P2
+                    elif cc == prefs[2]: g_p3 += 1; cw = P3
+                    else: g_fb += 1; cw = P4
+                    g_obj += cw * (1 + score) * (tot_c - idx) * cinfo["difficulty_weight"]
+                    break
+            if assigned:
+                break
+        if not assigned:
+            g_fb += 1
+    g_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+    # 2. PuLP ILP OPTIMIZATION
+    t1 = time.perf_counter()
+    model = LpProblem("Global-MUN-Assignment", LpMaximize)
+    X = {
+        (d["id"], cname, country): LpVariable(f"x_{d['id']}_{cname}_{country}", cat="Binary")
+        for d in delegates_data for cname, cinfo in COMMITTEES.items() for country, _ in cinfo["ranked_countries"]
+    }
+
+    obj_terms = []
+    for d in delegates_data:
+        for cname, cinfo in COMMITTEES.items():
+            cc = cname.lower()
+            tot_c = len(cinfo["ranked_countries"])
+            for idx, (country, _) in enumerate(cinfo["ranked_countries"]):
+                cw = P1 if cc == d["prefs"][0] else (P2 if cc == d["prefs"][1] else (P3 if cc == d["prefs"][2] else P4))
+                obj_terms.append(X[(d["id"], cname, country)] * cw * (1 + d["score"]) * (tot_c - idx) * cinfo["difficulty_weight"])
+    model += lpSum(obj_terms)
+
+    for d in delegates_data:
+        model += lpSum(X[(d["id"], c, cnt)] for c, ci in COMMITTEES.items() for cnt, _ in ci["ranked_countries"]) == 1
+        for cname, cinfo in COMMITTEES.items():
+            if d["score"] < cinfo["min_score"]:
+                for cnt, _ in cinfo["ranked_countries"]:
+                    model += X[(d["id"], cname, cnt)] == 0
+            for cnt, min_cs in cinfo["ranked_countries"]:
+                if d["score"] < min_cs:
+                    model += X[(d["id"], cname, cnt)] == 0
+
+    for cname, cinfo in COMMITTEES.items():
+        model += lpSum(X[(d["id"], cname, cnt)] for d in delegates_data for cnt, _ in cinfo["ranked_countries"]) <= cinfo["max_capacity"]
+        for cnt, _ in cinfo["ranked_countries"]:
+            model += lpSum(X[(d["id"], cname, cnt)] for d in delegates_data) <= 1
+
+    model.solve(PULP_CBC_CMD(msg=False))
+    ilp_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+
+    output_rows, pdf_buffers = [], []
+    run_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    i_p1 = i_p2 = i_p3 = i_fb = 0
+
+    for d in delegates_data:
+        a_comm = a_country = None
+        for (did, cname, cnt), var in X.items():
+            if did == d["id"] and var.varValue == 1:
+                a_comm, a_country = cname, cnt
+                break
+
+        p_rank, p_badge = "Outside Top 3 (Fallback)", "FALLBACK ASSIGNMENT"
+        if a_comm:
+            cc = a_comm.lower()
+            if cc == d["prefs"][0]: p_rank, p_badge = "1st Preference", "1ST PREFERENCE MATCHED"; i_p1 += 1
+            elif cc == d["prefs"][1]: p_rank, p_badge = "2nd Preference", "2ND PREFERENCE MATCHED"; i_p2 += 1
+            elif cc == d["prefs"][2]: p_rank, p_badge = "3rd Preference", "3RD PREFERENCE MATCHED"; i_p3 += 1
+            else: i_fb += 1
+        else:
+            i_fb += 1
+
+        rec = {
+            "Delegate Name": d["name"],
+            "Total Experience": d["exp_count"],
+            "Final Weighted Score": d["score"],
+            "Assigned Committee": a_comm or "UNASSIGNED",
+            "Assigned Country": a_country or "UNASSIGNED",
+            "Preference Rank": p_rank,
+            "Score Breakdown": d["breakdown"],
+            "Conferences": d["conf_history"],
+            "Awards": d["awards"],
+            "AI Detection (%)": f"%{d['ai_pct']}",
+            "Motivation Multiplier": f"{d['mot_mult']}x",
+        }
+        d_hash = compute_sha256_text(json.dumps(rec, sort_keys=True, ensure_ascii=False))
+        rec["Verification SHA-256"] = d_hash[:16].upper()
+        output_rows.append(rec)
+
+        if a_comm and a_country:
+            html_str = f"""
+            <html><body style="font-family: Helvetica, Arial, sans-serif; padding: 30px; color: #0f172a;">
+            <div style="border: 2px solid #0284c7; padding: 25px; border-radius: 8px;">
+                <h1 style="color: #0369a1; text-align: center; margin-bottom: 4px;">MODEL UNITED NATIONS</h1>
+                <h3 style="color: #64748b; text-align: center; margin-top: 0;">OFFICIAL ALLOCATION LETTER</h3>
+                <p style="text-align: center; background: #e0f2fe; color: #0369a1; padding: 6px; font-weight: bold;">{html.escape(p_badge)}</p>
+                <p><b>DELEGATE:</b> {html.escape(d['name'].upper())}</p>
+                <p><b>ASSIGNED COMMITTEE:</b> {html.escape(a_comm)}</p>
+                <p><b>REPRESENTED COUNTRY / ROLE:</b> {html.escape(a_country)}</p>
+                <p><b>AGENDA:</b> {html.escape(COMMITTEES[a_comm]['agenda'])}</p>
+                <p><b>SCORE BREAKDOWN:</b> {html.escape(d['breakdown'])}</p>
+                <hr><p style="font-size: 10px; color: #64748b; text-align: center;">SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}</p>
+            </div></body></html>"""
+            pdf_io = io.BytesIO()
+            pisa.CreatePDF(io.StringIO(html_str), dest=pdf_io)
+            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", pdf_io.getvalue()))
+
+    n = len(delegates_data)
+    g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
+    i_sat = round((i_p1 * 100 + i_p2 * 60 + i_p3 * 30) / n, 1) if n else 0
+
+    bench = {
+        "greedy": {"p1": g_p1, "p2": g_p2, "p3": g_p3, "fb": g_fb, "sat": g_sat, "obj": round(g_obj, 2), "ms": g_ms},
+        "ilp": {"p1": i_p1, "p2": i_p2, "p3": i_p3, "fb": i_fb, "sat": i_sat, "obj": round(float(model.objective.value()), 2), "ms": ilp_ms},
+        "n": n,
+    }
+    return output_rows, bench, pdf_buffers
+
+
+# ==========================================
+# 3. STREAMLIT KULLANICI ARAYÜZÜ
+# ==========================================
+with st.sidebar:
+    st.header("📂 Veri Girişi")
+    uploaded_file = st.file_uploader("Delege Listesi Yükle (.xlsx veya .csv)", type=["xlsx", "csv"])
+    st.markdown("---")
+    st.subheader("📋 Komite Kapasite & Barajları")
+    comm_table = pd.DataFrame([
+        {"Komite": k, "Kapasite": v["max_capacity"], "Taban Puan": v["min_score"], "Zorluk": v["difficulty_weight"]}
+        for k, v in COMMITTEES.items()
+    ])
+    st.dataframe(comm_table, hide_index=True, use_container_width=True)
+
+if uploaded_file is not None:
+    df_in = pd.read_csv(uploaded_file) if uploaded_file.name.endswith(".csv") else pd.read_excel(uploaded_file)
+    st.success(f"✅ **{uploaded_file.name}** yüklendi ({len(df_in)} delege bulundu).")
+
+    with st.expander("Yüklenen Ham Veriyi Önizle"):
+        st.dataframe(df_in, use_container_width=True)
+
+    if st.button("🚀 Optimizasyonu Çalıştır (PuLP ILP vs. Greedy)", type="primary"):
+        with st.spinner("Global optimizasyon modeli çözülüyor ve PDF mektupları üretiliyor..."):
+            delegates_list, ai_status = parse_delegates_df(df_in)
+            results, bench, pdfs = solve_both_models(delegates_list)
+
+        st.info(f"🧠 **Delegasyon Niyet Mektubu AI Analizi:** {ai_status}")
+
+        # KPI KARTLARI
+        st.subheader("📊 Algoritma Kıyaslama Özeti (Greedy Baseline vs. PuLP ILP)")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Ağırlıklı Memnuniyet (PuLP)", f"%{bench['ilp']['sat']}", f"{bench['ilp']['sat'] - bench['greedy']['sat']:+.1f} puan (Greedy: %{bench['greedy']['sat']})")
+        c2.metric("1. Tercih Yerleşimi", f"{bench['ilp']['p1']} / {bench['n']}", f"{bench['ilp']['p1'] - bench['greedy']['p1']:+d} delege")
+        c3.metric("2. Tercih Yerleşimi", f"{bench['ilp']['p2']} / {bench['n']}", f"{bench['ilp']['p2'] - bench['greedy']['p2']:+d} delege")
+        c4.metric("Çözüm Süresi (CBC Solver)", f"{bench['ilp']['ms']} ms", "Gerçek Zamanlı")
+
+        # GRAFİK KARŞILAŞTIRMASI
+        chart_df = pd.DataFrame({
+            "Klasik Greedy": [bench["greedy"]["p1"], bench["greedy"]["p2"], bench["greedy"]["p3"], bench["greedy"]["fb"]],
+            "PuLP ILP (Modelimiz)": [bench["ilp"]["p1"], bench["ilp"]["p2"], bench["ilp"]["p3"], bench["ilp"]["fb"]],
+        }, index=["1. Tercih", "2. Tercih", "3. Tercih", "Tercih Dışı"])
+        st.bar_chart(chart_df)
+
+        # SONUÇ TABLOSU
+        st.subheader("📑 Delege Atama ve Puan Dökümü Tablosu")
+        res_df = pd.DataFrame(results)
+        st.dataframe(res_df, use_container_width=True)
+
+        # İNDİRME BUTONLARI (EXCEL + ZIP PDF)
+        excel_buf = io.BytesIO()
+        with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
+            res_df.to_excel(writer, index=False, sheet_name="Allocation Data")
+
+        zip_buf = io.BytesIO()
+        with zipfile.ZipFile(zip_buf, "w") as zf:
+            for fname, fbytes in pdfs:
+                zf.writestr(fname, fbytes)
+
+        d1, d2 = st.columns(2)
+        d1.download_button(
+            "📥 Sonuç Excel Dosyasını İndir (.xlsx)",
+            data=excel_buf.getvalue(),
+            file_name="MUN_Assignment_Result.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        d2.download_button(
+            "📄 Tüm PDF Atama Mektuplarını İndir (.zip)",
+            data=zip_buf.getvalue(),
+            file_name="MUN_Allocation_Letters.zip",
+            mime="application/zip",
+        )
+else:
+    st.info("👈 Başlamak için sol menüden **`delegates_input-v3.xlsx`** dosyasını yükleyin.")
