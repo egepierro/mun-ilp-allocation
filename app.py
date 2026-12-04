@@ -11,7 +11,7 @@ import time
 import zipfile
 import openpyxl
 import pandas as pd
-from pulp import PULP_CBC_CMD, LpMaximize, LpProblem, LpVariable, lpSum
+from pulp import LpMaximize, LpProblem, LpVariable, lpSum
 import streamlit as st
 
 st.set_page_config(
@@ -402,7 +402,7 @@ def solve_both_models(delegates_data):
         for cnt, _ in cinfo["ranked_countries"]:
             model += lpSum(X[(d["id"], cname, cnt)] for d in delegates_data) <= 1
 
-    model.solve(PULP_CBC_CMD(msg=False))
+    model.solve(getSolver("PULP_CBC_CMD", msg=False))
     ilp_ms = round((time.perf_counter() - t1) * 1000.0, 2)
 
     output_rows, pdf_buffers = [], []
