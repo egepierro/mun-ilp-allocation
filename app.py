@@ -9,9 +9,10 @@ import os
 import re
 import time
 import zipfile
+import numpy as np
 import openpyxl
 import pandas as pd
-from pulp import LpBinary, LpMaximize, LpProblem, LpVariable, lpSum
+from scipy.optimize import Bounds, LinearConstraint, milp
 import streamlit as st
 
 st.set_page_config(
@@ -21,7 +22,7 @@ st.set_page_config(
 )
 
 st.title("🌐 Global MUN Capacity & Preference Optimization System")
-st.caption("Lexicographic Integer Linear Programming (PuLP ILP) vs. Classical Greedy Baseline | TÜBİTAK Araştırma Projesi")
+st.caption("Lexicographic Integer Linear Programming (MILP) vs. Classical Greedy Baseline | TÜBİTAK Araştırma Projesi")
 
 # ==========================================
 # 1. SABİTLER, KATSAYILAR & DIŞ CSV OKUMA
@@ -369,59 +370,87 @@ def solve_both_models(delegates_data):
             g_fb += 1
     g_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    # 2. PuLP ILP OPTIMIZATION
+    # 2. EXACT INTEGER LINEAR PROGRAMMING (HiGHS MILP)
     t1 = time.perf_counter()
-    model = LpProblem("Global-MUN-Assignment", LpMaximize)
-    X = {
-        (d["id"], cname, country): LpVariable(
-            f"x_{d['id']}_{cname}_{country.replace(' ', '_')}",
-            lowBound=0,
-            upBound=1,
-            cat="Integer",
-        )
-        for d in delegates_data
-        for cname, cinfo in COMMITTEES.items()
-        for country, _ in cinfo["ranked_countries"]
-    }
+    var_keys = []
+    c_vec = []
+    ub_vec = []
 
-    obj_terms = []
     for d in delegates_data:
         for cname, cinfo in COMMITTEES.items():
             cc = cname.lower()
             tot_c = len(cinfo["ranked_countries"])
-            for idx, (country, _) in enumerate(cinfo["ranked_countries"]):
-                cw = P1 if cc == d["prefs"][0] else (P2 if cc == d["prefs"][1] else (P3 if cc == d["prefs"][2] else P4))
-                obj_terms.append(X[(d["id"], cname, country)] * cw * (1 + d["score"]) * (tot_c - idx) * cinfo["difficulty_weight"])
-    model += lpSum(obj_terms)
+            diff = cinfo["difficulty_weight"]
+            for idx, (country, min_cs) in enumerate(cinfo["ranked_countries"]):
+                var_keys.append((d["id"], cname, country))
+                if d["score"] < cinfo["min_score"] or d["score"] < min_cs:
+                    ub_vec.append(0.0)
+                    c_vec.append(0.0)
+                else:
+                    ub_vec.append(1.0)
+                    cw = P1 if cc == d["prefs"][0] else (P2 if cc == d["prefs"][1] else (P3 if cc == d["prefs"][2] else P4))
+                    # Maximize objective -> minimize negative objective
+                    c_vec.append(-float(cw * (1 + d["score"]) * (tot_c - idx) * diff))
 
+    n_vars = len(var_keys)
+    A_rows = []
+    lb_rows = []
+    ub_rows = []
+
+    # Kısıt 1: Her delege tam olarak 1 komite-ülke koltuğuna atanır
+    del_map = {}
+    for k_i, (did, _, _) in enumerate(var_keys):
+        del_map.setdefault(did, []).append(k_i)
     for d in delegates_data:
-        model += lpSum(X[(d["id"], c, cnt)] for c, ci in COMMITTEES.items() for cnt, _ in ci["ranked_countries"]) == 1
-        for cname, cinfo in COMMITTEES.items():
-            if d["score"] < cinfo["min_score"]:
-                for cnt, _ in cinfo["ranked_countries"]:
-                    model += X[(d["id"], cname, cnt)] == 0
-            for cnt, min_cs in cinfo["ranked_countries"]:
-                if d["score"] < min_cs:
-                    model += X[(d["id"], cname, cnt)] == 0
+        row = np.zeros(n_vars)
+        row[del_map[d["id"]]] = 1.0
+        A_rows.append(row)
+        lb_rows.append(1.0)
+        ub_rows.append(1.0)
 
-    for cname, cinfo in COMMITTEES.items():
-        model += lpSum(X[(d["id"], cname, cnt)] for d in delegates_data for cnt, _ in cinfo["ranked_countries"]) <= cinfo["max_capacity"]
-        for cnt, _ in cinfo["ranked_countries"]:
-            model += lpSum(X[(d["id"], cname, cnt)] for d in delegates_data) <= 1
+    # Kısıt 2: Her komitede her ülke en fazla 1 delegeye verilebilir
+    slot_map = {}
+    for k_i, (_, cname, country) in enumerate(var_keys):
+        slot_map.setdefault((cname, country), []).append(k_i)
+    for idxs in slot_map.values():
+        row = np.zeros(n_vars)
+        row[idxs] = 1.0
+        A_rows.append(row)
+        lb_rows.append(-np.inf)
+        ub_rows.append(1.0)
 
-    model.solve(getSolver("PULP_CBC_CMD", msg=False))
+    # Kısıt 3: Komite maksimum kapasiteleri
+    comm_map = {}
+    for k_i, (_, cname, _) in enumerate(var_keys):
+        comm_map.setdefault(cname, []).append(k_i)
+    for cname, idxs in comm_map.items():
+        row = np.zeros(n_vars)
+        row[idxs] = 1.0
+        A_rows.append(row)
+        lb_rows.append(-np.inf)
+        ub_rows.append(float(COMMITTEES[cname]["max_capacity"]))
+
+    res = milp(
+        c=np.array(c_vec),
+        integrality=np.ones(n_vars),
+        bounds=Bounds(np.zeros(n_vars), np.array(ub_vec)),
+        constraints=LinearConstraint(np.array(A_rows), lb_rows, ub_rows),
+    )
     ilp_ms = round((time.perf_counter() - t1) * 1000.0, 2)
+
+    assigned_map = {}
+    if res.x is not None:
+        for k_i, val in enumerate(np.round(res.x)):
+            if val == 1:
+                did, cname, cnt = var_keys[k_i]
+                assigned_map[did] = (cname, cnt)
 
     output_rows, pdf_buffers = [], []
     run_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     i_p1 = i_p2 = i_p3 = i_fb = 0
 
     for d in delegates_data:
-        a_comm = a_country = None
-        for (did, cname, cnt), var in X.items():
-            if did == d["id"] and var.varValue == 1:
-                a_comm, a_country = cname, cnt
-                break
+        a_comm, a_country = assigned_map.get(d["id"], (None, None))
 
         p_rank, p_badge = "Outside Top 3 (Fallback)", "FALLBACK ASSIGNMENT"
         if a_comm:
@@ -482,10 +511,11 @@ def solve_both_models(delegates_data):
     n = len(delegates_data)
     g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
     i_sat = round((i_p1 * 100 + i_p2 * 60 + i_p3 * 30) / n, 1) if n else 0
+    ilp_obj = round(-float(res.fun), 2) if res.fun is not None else 0.0
 
     bench = {
         "greedy": {"p1": g_p1, "p2": g_p2, "p3": g_p3, "fb": g_fb, "sat": g_sat, "obj": round(g_obj, 2), "ms": g_ms},
-        "ilp": {"p1": i_p1, "p2": i_p2, "p3": i_p3, "fb": i_fb, "sat": i_sat, "obj": round(float(model.objective.value()), 2), "ms": ilp_ms},
+        "ilp": {"p1": i_p1, "p2": i_p2, "p3": i_p3, "fb": i_fb, "sat": i_sat, "obj": ilp_obj, "ms": ilp_ms},
         "n": n,
     }
     return output_rows, bench, pdf_buffers
@@ -522,23 +552,23 @@ if df_in is not None:
     with st.expander("Yüklenen Ham Veriyi Önizle"):
         st.dataframe(df_in, use_container_width=True)
 
-    if st.button("🚀 Optimizasyonu Çalıştır (PuLP ILP vs. Greedy)", type="primary"):
+    if st.button("🚀 Optimizasyonu Çalıştır (MILP vs. Greedy)", type="primary"):
         with st.spinner("Global optimizasyon modeli çözülüyor ve PDF mektupları üretiliyor..."):
             delegates_list, ai_status = parse_delegates_df(df_in)
             results, bench, pdfs = solve_both_models(delegates_list)
 
         st.info(f"🧠 **Delegasyon Niyet Mektubu AI Analizi:** {ai_status}")
 
-        st.subheader("📊 Algoritma Kıyaslama Özeti (Greedy Baseline vs. PuLP ILP)")
+        st.subheader("📊 Algoritma Kıyaslama Özeti (Greedy Baseline vs. ILP Modelimiz)")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Ağırlıklı Memnuniyet (PuLP)", f"%{bench['ilp']['sat']}", f"{bench['ilp']['sat'] - bench['greedy']['sat']:+.1f} puan (Greedy: %{bench['greedy']['sat']})")
+        c1.metric("Ağırlıklı Memnuniyet (ILP)", f"%{bench['ilp']['sat']}", f"{bench['ilp']['sat'] - bench['greedy']['sat']:+.1f} puan (Greedy: %{bench['greedy']['sat']})")
         c2.metric("1. Tercih Yerleşimi", f"{bench['ilp']['p1']} / {bench['n']}", f"{bench['ilp']['p1'] - bench['greedy']['p1']:+d} delege")
         c3.metric("2. Tercih Yerleşimi", f"{bench['ilp']['p2']} / {bench['n']}", f"{bench['ilp']['p2'] - bench['greedy']['p2']:+d} delege")
-        c4.metric("Çözüm Süresi (CBC Solver)", f"{bench['ilp']['ms']} ms", "Gerçek Zamanlı")
+        c4.metric("Çözüm Süresi (MILP Solver)", f"{bench['ilp']['ms']} ms", "Gerçek Zamanlı")
 
         chart_df = pd.DataFrame({
             "Klasik Greedy": [bench["greedy"]["p1"], bench["greedy"]["p2"], bench["greedy"]["p3"], bench["greedy"]["fb"]],
-            "PuLP ILP (Modelimiz)": [bench["ilp"]["p1"], bench["ilp"]["p2"], bench["ilp"]["p3"], bench["ilp"]["fb"]],
+            "ILP Modelimiz": [bench["ilp"]["p1"], bench["ilp"]["p2"], bench["ilp"]["p3"], bench["ilp"]["fb"]],
         }, index=["1. Tercih", "2. Tercih", "3. Tercih", "Tercih Dışı"])
         st.bar_chart(chart_df)
 
