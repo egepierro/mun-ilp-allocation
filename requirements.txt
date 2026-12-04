@@ -2,4 +2,5 @@ streamlit
 pandas
 openpyxl
 pulp
+scipy
 fpdf2
