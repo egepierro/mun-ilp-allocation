@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 import pandas as pd
 from pulp import PULP_CBC_CMD, LpStatus, LpMaximize, LpProblem, LpVariable, lpSum
 import streamlit as st
-from xhtml2pdf import pisa
+from fpdf import FPDF
 
 # ==========================================
 # SAYFA AYARLARI & AKADEMİK TEMA
@@ -426,9 +426,22 @@ def solve_both_models(delegates_data):
                 <p><b>SCORE BREAKDOWN:</b> {html.escape(d['breakdown'])}</p>
                 <hr><p style="font-size: 10px; color: #64748b; text-align: center;">SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}</p>
             </div></body></html>"""
-            pdf_io = io.BytesIO()
-            pisa.CreatePDF(io.StringIO(html_str), dest=pdf_io)
-            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", pdf_io.getvalue()))
+            pdf = FPDF()
+pdf.add_page()
+pdf.set_font("Helvetica", "B", 16)
+pdf.cell(0, 10, "MODEL UNITED NATIONS - OFFICIAL ALLOCATION LETTER", ln=True, align="C")
+pdf.set_font("Helvetica", "", 11)
+pdf.ln(6)
+for line in [
+    f"STATUS: {p_badge}",
+    f"DELEGATE: {d['name'].encode('latin-1', 'replace').decode('latin-1')}",
+    f"COMMITTEE: {a_comm}",
+    f"COUNTRY / ROLE: {a_country}",
+    f"SCORE BREAKDOWN: {d['breakdown']}",
+    f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} | {run_ts}"
+]:
+    pdf.cell(0, 8, line, ln=True)
+pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
 
     n = len(delegates_data)
     g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
