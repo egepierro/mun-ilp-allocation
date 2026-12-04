@@ -505,7 +505,10 @@ def solve_both_models(delegates_data):
                 f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}",
             ]
             for line in lines:
-                pdf.multi_cell(0, 8, line)
+                pdf.set_x(pdf.l_margin)
+                for line in lines:
+                   pdf.set_x(pdf.l_margin)
+                   pdf.multi_cell(pdf.epw, 8, line)
             pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
 
     n = len(delegates_data)
