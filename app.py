@@ -389,15 +389,11 @@ def solve_both_models(delegates_data):
                 else:
                     ub_vec.append(1.0)
                     cw = P1 if cc == d["prefs"][0] else (P2 if cc == d["prefs"][1] else (P3 if cc == d["prefs"][2] else P4))
-                    # Maximize objective -> minimize negative objective
                     c_vec.append(-float(cw * (1 + d["score"]) * (tot_c - idx) * diff))
 
     n_vars = len(var_keys)
-    A_rows = []
-    lb_rows = []
-    ub_rows = []
+    A_rows, lb_rows, ub_rows = [], [], []
 
-    # Kısıt 1: Her delege tam olarak 1 komite-ülke koltuğuna atanır
     del_map = {}
     for k_i, (did, _, _) in enumerate(var_keys):
         del_map.setdefault(did, []).append(k_i)
@@ -408,7 +404,6 @@ def solve_both_models(delegates_data):
         lb_rows.append(1.0)
         ub_rows.append(1.0)
 
-    # Kısıt 2: Her komitede her ülke en fazla 1 delegeye verilebilir
     slot_map = {}
     for k_i, (_, cname, country) in enumerate(var_keys):
         slot_map.setdefault((cname, country), []).append(k_i)
@@ -419,7 +414,6 @@ def solve_both_models(delegates_data):
         lb_rows.append(-np.inf)
         ub_rows.append(1.0)
 
-    # Kısıt 3: Komite maksimum kapasiteleri
     comm_map = {}
     for k_i, (_, cname, _) in enumerate(var_keys):
         comm_map.setdefault(cname, []).append(k_i)
@@ -506,9 +500,7 @@ def solve_both_models(delegates_data):
             ]
             for line in lines:
                 pdf.set_x(pdf.l_margin)
-                for line in lines:
-                   pdf.set_x(pdf.l_margin)
-                   pdf.multi_cell(pdf.epw, 8, line)
+                pdf.multi_cell(pdf.epw, 8, line)
             pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
 
     n = len(delegates_data)
@@ -525,13 +517,23 @@ def solve_both_models(delegates_data):
 
 
 # ==========================================
-# 2. STREAMLIT KULLANICI ARAYÜZÜ
+# 2. STREAMLIT KULLANICI ARAYÜZÜ (GİRİŞ SEÇİMİ EN BAŞTA)
 # ==========================================
+if "manual_delegates" not in st.session_state:
+    st.session_state.manual_delegates = []
+
+st.subheader("1️⃣ Veri Giriş Yöntemini Seçin")
+input_mode = st.radio(
+    "Nasıl veri girmek istersiniz?",
+    [
+        "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)",
+        "📂 Excel / CSV Dosyası Yükle",
+        "📊 Hazır Örnek Veri Setini Kullan (25 Delege Demo)",
+    ],
+    horizontal=True,
+)
+
 with st.sidebar:
-    st.header("📂 Veri Girişi")
-    uploaded_file = st.file_uploader("Delege Listesi Yükle (.xlsx veya .csv)", type=["xlsx", "csv"])
-    use_repo_sample = st.checkbox("Veya depodaki örnek dosyayı kullan (delegates_input.xlsx)", value=True)
-    st.markdown("---")
     st.caption(f"📚 Harici DB: {len(UNIVERSITY_MUNS)} Üniversite MUN | {len(UNIVERSITY_TRAINS)} Training")
     st.subheader("📋 Komite Kapasite & Barajları")
     comm_table = pd.DataFrame([
@@ -542,17 +544,73 @@ with st.sidebar:
 
 df_in = None
 source_label = ""
-if uploaded_file is not None:
-    df_in = pd.read_csv(uploaded_file) if uploaded_file.name.endswith(".csv") else pd.read_excel(uploaded_file)
-    source_label = uploaded_file.name
-elif use_repo_sample and os.path.exists("delegates_input.xlsx"):
-    df_in = pd.read_excel("delegates_input.xlsx")
-    source_label = "delegates_input.xlsx (Depodaki Örnek Veri)"
+comm_options = list(COMMITTEES.keys())
 
-if df_in is not None:
-    st.success(f"✅ **{source_label}** yüklendi ({len(df_in)} delege bulundu).")
+if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
+    st.markdown("---")
+    shared_mot_input = st.text_area(
+        "📝 Ortak / Bireysel Motivation Letter (Niyet Mektubu)",
+        placeholder="Having participated in multiple crisis and General Assembly committees, we aim to contribute high-impact working papers and constructive bloc leadership...",
+        height=100,
+    )
 
-    with st.expander("Yüklenen Ham Veriyi Önizle"):
+    with st.form("manual_delegate_form", clear_on_submit=True):
+        st.markdown("**➕ Yeni Delege Ekle**")
+        col_a, col_b = st.columns([1, 2])
+        d_name = col_a.text_input("Ad Soyad *", placeholder="Örn: Ege Eratlı")
+        d_confs = col_b.text_input(
+            "Katıldığı MUN'lar ( '|' ile ayırın, ödül/rolü parantez içine yazın )",
+            placeholder="Örn: ITUMUN'26 (Executive Team) | BOGAZICIMUN'26 (Best Delegate) | HASTRAIN'25",
+        )
+        p1_col, p2_col, p3_col = st.columns(3)
+        p1 = p1_col.selectbox("1. Komite Tercihi", comm_options, index=0)
+        p2 = p2_col.selectbox("2. Komite Tercihi", comm_options, index=1)
+        p3 = p3_col.selectbox("3. Komite Tercihi", comm_options, index=2)
+
+        submitted = st.form_submit_button("Listeye Delege Ekle")
+        if submitted:
+            if d_name.strip():
+                st.session_state.manual_delegates.append({
+                    "Full Name": d_name.strip(),
+                    "Conferences": d_confs.strip(),
+                    "Motivation Letter": shared_mot_input.strip(),
+                    "Pref 1": p1,
+                    "Pref 2": p2,
+                    "Pref 3": p3,
+                })
+                st.success(f"**{d_name.strip()}** listeye eklendi!")
+            else:
+                st.warning("Lütfen delege adını boş bırakmayın.")
+
+    if st.session_state.manual_delegates:
+        for item in st.session_state.manual_delegates:
+            item["Motivation Letter"] = shared_mot_input.strip()
+        df_in = pd.DataFrame(st.session_state.manual_delegates)
+        source_label = f"Elle Girilen Liste ({len(df_in)} Delege)"
+        if st.button("🗑️ Girilen Listeyi Temizle"):
+            st.session_state.manual_delegates = []
+            st.rerun()
+
+elif input_mode == "📂 Excel / CSV Dosyası Yükle":
+    uploaded_file = st.file_uploader("Delege Listesi Dosyasını Seçin (.xlsx veya .csv)", type=["xlsx", "csv"])
+    if uploaded_file is not None:
+        df_in = pd.read_csv(uploaded_file) if uploaded_file.name.endswith(".csv") else pd.read_excel(uploaded_file)
+        source_label = uploaded_file.name
+
+else:
+    if os.path.exists("delegates_input.xlsx"):
+        df_in = pd.read_excel("delegates_input.xlsx")
+        source_label = "delegates_input.xlsx (Depodaki Hazır Örnek Veri)"
+    else:
+        st.warning("Depoda 'delegates_input.xlsx' bulunamadı, lütfen dosya yükleyin veya elle giriş yapın.")
+
+# ==========================================
+# 3. OPTİMİZASYON ÇALIŞTIRMA VE SONUÇ EKRANI
+# ==========================================
+if df_in is not None and len(df_in) > 0:
+    st.success(f"✅ **{source_label}** hazır ({len(df_in)} delege).")
+
+    with st.expander("Girilen / Yüklenen Ham Veriyi Önizle", expanded=(input_mode.startswith("✍️"))):
         st.dataframe(df_in, use_container_width=True)
 
     if st.button("🚀 Optimizasyonu Çalıştır (MILP vs. Greedy)", type="primary"):
@@ -601,5 +659,3 @@ if df_in is not None:
             file_name="MUN_Allocation_Letters.zip",
             mime="application/zip",
         )
-else:
-    st.info("👈 Başlamak için sol menüden bir Excel/CSV dosyası yükleyin.")
