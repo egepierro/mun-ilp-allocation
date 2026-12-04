@@ -1,7 +1,7 @@
 from datetime import datetime
 from difflib import get_close_matches
+from fpdf import FPDF
 import hashlib
-import html
 import io
 import json
 import math
@@ -10,16 +10,10 @@ import re
 import time
 import zipfile
 import openpyxl
-from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
-from openpyxl.utils import get_column_letter
 import pandas as pd
-from pulp import PULP_CBC_CMD, LpStatus, LpMaximize, LpProblem, LpVariable, lpSum
+from pulp import PULP_CBC_CMD, LpMaximize, LpProblem, LpVariable, lpSum
 import streamlit as st
-from fpdf import FPDF
 
-# ==========================================
-# SAYFA AYARLARI & AKADEMİK TEMA
-# ==========================================
 st.set_page_config(
     page_title="Global MUN Allocation & ILP Optimization System",
     page_icon="🌐",
@@ -30,7 +24,7 @@ st.title("🌐 Global MUN Capacity & Preference Optimization System")
 st.caption("Lexicographic Integer Linear Programming (PuLP ILP) vs. Classical Greedy Baseline | TÜBİTAK Araştırma Projesi")
 
 # ==========================================
-# 1. SABİTLER, KATSAYILAR & YARDIMCI FONKSİYONLAR
+# 1. SABİTLER, KATSAYILAR & DIŞ CSV OKUMA
 # ==========================================
 AWARD_WEIGHTS = {"best delegate": 18, "outstanding delegate": 7, "honorable mention": 2}
 EXEC_TEAM_MULTIPLIER = 2.5
@@ -130,15 +124,17 @@ COMMITTEES = {
     },
 }
 
-DEFAULT_UNI_MUNS = {"ITUMUN", "BOGAZICIMUN", "MUNDP"}
-DEFAULT_UNI_TRAINS = {"BOUNTRAIN", "HASTRAIN", "ITUMUNTRAIN"}
-
 
 def sanitize_filename(name, prefix_id=None):
     tr_map = str.maketrans("İıĞğÜüŞşÖöÇç", "IiGgUuSsOoCc")
     ascii_name = (name or "Delegate").strip().translate(tr_map)
     clean = re.sub(r"[^A-Za-z0-9_-]+", "_", ascii_name).strip("_") or "Delegate"
     return f"{prefix_id}_{clean}" if prefix_id is not None else clean
+
+
+def ascii_safe(text):
+    tr_map = str.maketrans("İıĞğÜüŞşÖöÇç", "IiGgUuSsOoCc")
+    return str(text).translate(tr_map).encode("latin-1", "replace").decode("latin-1")
 
 
 def compute_sha256_text(text_data):
@@ -152,6 +148,26 @@ def normalize_conf_name(name):
     clean = name.translate(tr_map).upper()
     clean = re.sub(r"['’]?\d{2,4}", "", clean)
     return re.sub(r"[^A-Z]", "", clean).strip()
+
+
+@st.cache_data
+def load_external_databases():
+    uni_muns = {"ITUMUN", "BOGAZICIMUN", "MUNDP"}
+    uni_trains = {"BOUNTRAIN", "HASTRAIN", "ITUMUNTRAIN"}
+    if os.path.exists("university_muns.csv"):
+        df_u = pd.read_csv("university_muns.csv")
+        if "Conference_Name" in df_u.columns:
+            for c in df_u["Conference_Name"].dropna():
+                uni_muns.add(normalize_conf_name(str(c)))
+    if os.path.exists("university_trainings.csv"):
+        df_t = pd.read_csv("university_trainings.csv")
+        if "Conference_Name" in df_t.columns:
+            for c in df_t["Conference_Name"].dropna():
+                uni_trains.add(normalize_conf_name(str(c)))
+    return uni_muns, uni_trains
+
+
+UNIVERSITY_MUNS, UNIVERSITY_TRAINS = load_external_databases()
 
 
 def analyze_motivation_letter(text):
@@ -206,9 +222,11 @@ def get_conference_multiplier(conf_name, staff_role=None):
     if staff_role == "admin_press":
         return ADMIN_PRESS_MULTIPLIER, "Admin / Press"
     clean_conf = normalize_conf_name(conf_name)
-    if clean_conf in DEFAULT_UNI_TRAINS or "TRAIN" in clean_conf:
+    if clean_conf in UNIVERSITY_TRAINS or "TRAIN" in clean_conf:
         return UNI_TRAIN_MULTIPLIER, "University Training"
-    if clean_conf in DEFAULT_UNI_MUNS:
+    if clean_conf in UNIVERSITY_MUNS:
+        return UNI_MULTIPLIER, "University"
+    if get_close_matches(clean_conf, list(UNIVERSITY_MUNS), n=1, cutoff=0.85):
         return UNI_MULTIPLIER, "University"
     return HS_MULTIPLIER, "High School"
 
@@ -268,11 +286,16 @@ def parse_delegates_df(df):
             w_exp += mult
             history_list.append(f"{conf_name} [{tag}]")
 
-            if tag == "Executive Team": exec_cnt += 1
-            elif tag == "Chairboard": chair_cnt += 1
-            elif tag == "Admin / Press": admin_cnt += 1
-            elif tag == "University": uni_cnt += 1
-            elif tag == "University Training": train_cnt += 1
+            if tag == "Executive Team":
+                exec_cnt += 1
+            elif tag == "Chairboard":
+                chair_cnt += 1
+            elif tag == "Admin / Press":
+                admin_cnt += 1
+            elif tag == "University":
+                uni_cnt += 1
+            elif tag == "University Training":
+                train_cnt += 1
 
             if role is None and aw_clean in AWARD_WEIGHTS:
                 award_score += AWARD_WEIGHTS[aw_clean] * mult
@@ -303,7 +326,7 @@ def solve_both_models(delegates_data):
     max_countries = max(len(c["ranked_countries"]) for c in COMMITTEES.values())
     max_diff = max(c["difficulty_weight"] for c in COMMITTEES.values())
     step = max(50, math.ceil(max_countries * max_diff) + 2)
-    P4, P3, P2, P1 = 1, step, step**2, step**3
+    P4, P3, P2, P1 = 1, step, step ** 2, step ** 3
 
     # 1. GREEDY BASELINE
     t0 = time.perf_counter()
@@ -326,10 +349,18 @@ def solve_both_models(delegates_data):
                     occ[cname].add(country)
                     assigned = True
                     cc = cname.lower()
-                    if cc == prefs[0]: g_p1 += 1; cw = P1
-                    elif cc == prefs[1]: g_p2 += 1; cw = P2
-                    elif cc == prefs[2]: g_p3 += 1; cw = P3
-                    else: g_fb += 1; cw = P4
+                    if cc == prefs[0]:
+                        g_p1 += 1
+                        cw = P1
+                    elif cc == prefs[1]:
+                        g_p2 += 1
+                        cw = P2
+                    elif cc == prefs[2]:
+                        g_p3 += 1
+                        cw = P3
+                    else:
+                        g_fb += 1
+                        cw = P4
                     g_obj += cw * (1 + score) * (tot_c - idx) * cinfo["difficulty_weight"]
                     break
             if assigned:
@@ -388,10 +419,17 @@ def solve_both_models(delegates_data):
         p_rank, p_badge = "Outside Top 3 (Fallback)", "FALLBACK ASSIGNMENT"
         if a_comm:
             cc = a_comm.lower()
-            if cc == d["prefs"][0]: p_rank, p_badge = "1st Preference", "1ST PREFERENCE MATCHED"; i_p1 += 1
-            elif cc == d["prefs"][1]: p_rank, p_badge = "2nd Preference", "2ND PREFERENCE MATCHED"; i_p2 += 1
-            elif cc == d["prefs"][2]: p_rank, p_badge = "3rd Preference", "3RD PREFERENCE MATCHED"; i_p3 += 1
-            else: i_fb += 1
+            if cc == d["prefs"][0]:
+                p_rank, p_badge = "1st Preference", "1ST PREFERENCE MATCHED"
+                i_p1 += 1
+            elif cc == d["prefs"][1]:
+                p_rank, p_badge = "2nd Preference", "2ND PREFERENCE MATCHED"
+                i_p2 += 1
+            elif cc == d["prefs"][2]:
+                p_rank, p_badge = "3rd Preference", "3RD PREFERENCE MATCHED"
+                i_p3 += 1
+            else:
+                i_fb += 1
         else:
             i_fb += 1
 
@@ -413,35 +451,26 @@ def solve_both_models(delegates_data):
         output_rows.append(rec)
 
         if a_comm and a_country:
-            html_str = f"""
-            <html><body style="font-family: Helvetica, Arial, sans-serif; padding: 30px; color: #0f172a;">
-            <div style="border: 2px solid #0284c7; padding: 25px; border-radius: 8px;">
-                <h1 style="color: #0369a1; text-align: center; margin-bottom: 4px;">MODEL UNITED NATIONS</h1>
-                <h3 style="color: #64748b; text-align: center; margin-top: 0;">OFFICIAL ALLOCATION LETTER</h3>
-                <p style="text-align: center; background: #e0f2fe; color: #0369a1; padding: 6px; font-weight: bold;">{html.escape(p_badge)}</p>
-                <p><b>DELEGATE:</b> {html.escape(d['name'].upper())}</p>
-                <p><b>ASSIGNED COMMITTEE:</b> {html.escape(a_comm)}</p>
-                <p><b>REPRESENTED COUNTRY / ROLE:</b> {html.escape(a_country)}</p>
-                <p><b>AGENDA:</b> {html.escape(COMMITTEES[a_comm]['agenda'])}</p>
-                <p><b>SCORE BREAKDOWN:</b> {html.escape(d['breakdown'])}</p>
-                <hr><p style="font-size: 10px; color: #64748b; text-align: center;">SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}</p>
-            </div></body></html>"""
             pdf = FPDF()
-pdf.add_page()
-pdf.set_font("Helvetica", "B", 16)
-pdf.cell(0, 10, "MODEL UNITED NATIONS - OFFICIAL ALLOCATION LETTER", ln=True, align="C")
-pdf.set_font("Helvetica", "", 11)
-pdf.ln(6)
-for line in [
-    f"STATUS: {p_badge}",
-    f"DELEGATE: {d['name'].encode('latin-1', 'replace').decode('latin-1')}",
-    f"COMMITTEE: {a_comm}",
-    f"COUNTRY / ROLE: {a_country}",
-    f"SCORE BREAKDOWN: {d['breakdown']}",
-    f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} | {run_ts}"
-]:
-    pdf.cell(0, 8, line, ln=True)
-pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
+            pdf.add_page()
+            pdf.set_font("Helvetica", "B", 16)
+            pdf.cell(0, 10, "MODEL UNITED NATIONS", ln=True, align="C")
+            pdf.set_font("Helvetica", "B", 12)
+            pdf.cell(0, 8, "OFFICIAL ALLOCATION LETTER", ln=True, align="C")
+            pdf.ln(6)
+            pdf.set_font("Helvetica", "", 11)
+            lines = [
+                f"STATUS: {p_badge}",
+                f"DELEGATE NAME: {ascii_safe(d['name'].upper())}",
+                f"ASSIGNED COMMITTEE: {ascii_safe(a_comm)}",
+                f"REPRESENTED COUNTRY / ROLE: {ascii_safe(a_country)}",
+                f"AGENDA: {ascii_safe(COMMITTEES[a_comm]['agenda'])}",
+                f"SCORE BREAKDOWN: {ascii_safe(d['breakdown'])}",
+                f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}",
+            ]
+            for line in lines:
+                pdf.multi_cell(0, 8, line)
+            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
 
     n = len(delegates_data)
     g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
@@ -456,12 +485,14 @@ pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes
 
 
 # ==========================================
-# 3. STREAMLIT KULLANICI ARAYÜZÜ
+# 2. STREAMLIT KULLANICI ARAYÜZÜ
 # ==========================================
 with st.sidebar:
     st.header("📂 Veri Girişi")
     uploaded_file = st.file_uploader("Delege Listesi Yükle (.xlsx veya .csv)", type=["xlsx", "csv"])
+    use_repo_sample = st.checkbox("Veya depodaki örnek dosyayı kullan (delegates_input.xlsx)", value=True)
     st.markdown("---")
+    st.caption(f"📚 Harici DB: {len(UNIVERSITY_MUNS)} Üniversite MUN | {len(UNIVERSITY_TRAINS)} Training")
     st.subheader("📋 Komite Kapasite & Barajları")
     comm_table = pd.DataFrame([
         {"Komite": k, "Kapasite": v["max_capacity"], "Taban Puan": v["min_score"], "Zorluk": v["difficulty_weight"]}
@@ -469,9 +500,17 @@ with st.sidebar:
     ])
     st.dataframe(comm_table, hide_index=True, use_container_width=True)
 
+df_in = None
+source_label = ""
 if uploaded_file is not None:
     df_in = pd.read_csv(uploaded_file) if uploaded_file.name.endswith(".csv") else pd.read_excel(uploaded_file)
-    st.success(f"✅ **{uploaded_file.name}** yüklendi ({len(df_in)} delege bulundu).")
+    source_label = uploaded_file.name
+elif use_repo_sample and os.path.exists("delegates_input.xlsx"):
+    df_in = pd.read_excel("delegates_input.xlsx")
+    source_label = "delegates_input.xlsx (Depodaki Örnek Veri)"
+
+if df_in is not None:
+    st.success(f"✅ **{source_label}** yüklendi ({len(df_in)} delege bulundu).")
 
     with st.expander("Yüklenen Ham Veriyi Önizle"):
         st.dataframe(df_in, use_container_width=True)
@@ -483,7 +522,6 @@ if uploaded_file is not None:
 
         st.info(f"🧠 **Delegasyon Niyet Mektubu AI Analizi:** {ai_status}")
 
-        # KPI KARTLARI
         st.subheader("📊 Algoritma Kıyaslama Özeti (Greedy Baseline vs. PuLP ILP)")
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Ağırlıklı Memnuniyet (PuLP)", f"%{bench['ilp']['sat']}", f"{bench['ilp']['sat'] - bench['greedy']['sat']:+.1f} puan (Greedy: %{bench['greedy']['sat']})")
@@ -491,19 +529,16 @@ if uploaded_file is not None:
         c3.metric("2. Tercih Yerleşimi", f"{bench['ilp']['p2']} / {bench['n']}", f"{bench['ilp']['p2'] - bench['greedy']['p2']:+d} delege")
         c4.metric("Çözüm Süresi (CBC Solver)", f"{bench['ilp']['ms']} ms", "Gerçek Zamanlı")
 
-        # GRAFİK KARŞILAŞTIRMASI
         chart_df = pd.DataFrame({
             "Klasik Greedy": [bench["greedy"]["p1"], bench["greedy"]["p2"], bench["greedy"]["p3"], bench["greedy"]["fb"]],
             "PuLP ILP (Modelimiz)": [bench["ilp"]["p1"], bench["ilp"]["p2"], bench["ilp"]["p3"], bench["ilp"]["fb"]],
         }, index=["1. Tercih", "2. Tercih", "3. Tercih", "Tercih Dışı"])
         st.bar_chart(chart_df)
 
-        # SONUÇ TABLOSU
         st.subheader("📑 Delege Atama ve Puan Dökümü Tablosu")
         res_df = pd.DataFrame(results)
         st.dataframe(res_df, use_container_width=True)
 
-        # İNDİRME BUTONLARI (EXCEL + ZIP PDF)
         excel_buf = io.BytesIO()
         with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
             res_df.to_excel(writer, index=False, sheet_name="Allocation Data")
@@ -527,4 +562,4 @@ if uploaded_file is not None:
             mime="application/zip",
         )
 else:
-    st.info("👈 Başlamak için sol menüden **`delegates_input-v3.xlsx`** dosyasını yükleyin.")
+    st.info("👈 Başlamak için sol menüden bir Excel/CSV dosyası yükleyin.")
