@@ -11,6 +11,8 @@ import time
 import zipfile
 import numpy as np
 import openpyxl
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+from openpyxl.utils import get_column_letter
 import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
 import streamlit as st
@@ -134,7 +136,7 @@ def sanitize_filename(name, prefix_id=None):
 
 
 def ascii_safe(text):
-    tr_map = str.maketrans("İıĞğÜüŞşÖöÇç", "IiGgUuSsOoCc")
+    tr_map = str.maketrans("İıĞğÜüŞşÖöÇç—", "IiGgUuSsOoCc-")
     return str(text).translate(tr_map).encode("latin-1", "replace").decode("latin-1")
 
 
@@ -249,6 +251,234 @@ def match_preference(user_pref):
         return clean_input
     matches = get_close_matches(clean_input, valid_names, n=1, cutoff=0.4)
     return matches[0] if matches else ""
+
+
+def generate_styled_excel(res_df, bench):
+    """Görseldeki kurumsal mavi başlıklı, filtreli ve zebra satırlı Excel raporunu üretir."""
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Allocation Data"
+
+    headers = list(res_df.columns)
+    ws.append(headers)
+
+    header_fill = PatternFill(start_color="005A8D", end_color="005A8D", fill_type="solid")
+    header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
+    even_fill = PatternFill(start_color="F4F7FA", end_color="F4F7FA", fill_type="solid")
+    odd_fill = PatternFill(start_color="FFFFFF", end_color="FFFFFF", fill_type="solid")
+    body_font = Font(name="Calibri", size=10, color="0F172A")
+    thin_side = Side(border_style="thin", color="CBD5E1")
+    cell_border = Border(left=thin_side, right=thin_side, top=thin_side, bottom=thin_side)
+
+    ws.row_dimensions[1].height = 28
+    for col_idx in range(1, len(headers) + 1):
+        cell = ws.cell(row=1, column=col_idx)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+        cell.border = cell_border
+
+    numeric_cols = {
+        "Total Experience", "Exec Team", "Chairboard", "Admin / Press",
+        "University MUN", "Uni Trainings", "Final Weighted Score"
+    }
+
+    for r_idx, row_vals in enumerate(res_df.itertuples(index=False), start=2):
+        ws.append(list(row_vals))
+        ws.row_dimensions[r_idx].height = 22
+        fill = even_fill if r_idx % 2 == 0 else odd_fill
+        for c_idx, col_name in enumerate(headers, start=1):
+            cell = ws.cell(row=r_idx, column=c_idx)
+            cell.fill = fill
+            cell.font = body_font
+            cell.border = cell_border
+            if col_name in numeric_cols:
+                cell.alignment = Alignment(horizontal="right", vertical="center")
+            else:
+                cell.alignment = Alignment(horizontal="left", vertical="center")
+
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(headers))}{len(res_df) + 1}"
+    ws.freeze_panes = "A2"
+
+    for c_idx, col_name in enumerate(headers, start=1):
+        col_letter = get_column_letter(c_idx)
+        max_len = len(str(col_name)) + 4
+        for r_idx in range(2, len(res_df) + 2):
+            val_len = len(str(ws.cell(row=r_idx, column=c_idx).value or ""))
+            if val_len > max_len:
+                max_len = val_len
+        ws.column_dimensions[col_letter].width = min(max_len + 4, 65)
+
+    # İkinci sekme: Algoritma Kıyaslama Özeti
+    ws2 = wb.create_sheet(title="Benchmark Summary")
+    ws2.append(["Metric", "Classical Greedy Baseline", "Exact MILP Model", "Difference"])
+    for c_idx in range(1, 5):
+        c = ws2.cell(row=1, column=c_idx)
+        c.fill = header_fill
+        c.font = header_font
+        c.alignment = Alignment(horizontal="center", vertical="center")
+    ws2.row_dimensions[1].height = 26
+
+    summary_rows = [
+        ["Total Delegates", bench["n"], bench["n"], 0],
+        ["1st Preference Placements", bench["greedy"]["p1"], bench["ilp"]["p1"], bench["ilp"]["p1"] - bench["greedy"]["p1"]],
+        ["2nd Preference Placements", bench["greedy"]["p2"], bench["ilp"]["p2"], bench["ilp"]["p2"] - bench["greedy"]["p2"]],
+        ["3rd Preference Placements", bench["greedy"]["p3"], bench["ilp"]["p3"], bench["ilp"]["p3"] - bench["greedy"]["p3"]],
+        ["Fallback / Outside Top 3", bench["greedy"]["fb"], bench["ilp"]["fb"], bench["ilp"]["fb"] - bench["greedy"]["fb"]],
+        ["Weighted Satisfaction (%)", bench["greedy"]["sat"], bench["ilp"]["sat"], round(bench["ilp"]["sat"] - bench["greedy"]["sat"], 1)],
+        ["Global Objective Value", bench["greedy"]["obj"], bench["ilp"]["obj"], round(bench["ilp"]["obj"] - bench["greedy"]["obj"], 2)],
+        ["Solver Runtime (ms)", bench["greedy"]["ms"], bench["ilp"]["ms"], round(bench["ilp"]["ms"] - bench["greedy"]["ms"], 2)],
+    ]
+    for r_i, s_row in enumerate(summary_rows, start=2):
+        ws2.append(s_row)
+        ws2.row_dimensions[r_i].height = 21
+        for c_i in range(1, 5):
+            cell = ws2.cell(row=r_i, column=c_i)
+            cell.border = cell_border
+            cell.font = body_font
+            cell.fill = even_fill if r_i % 2 == 0 else odd_fill
+    for c_i in range(1, 5):
+        ws2.column_dimensions[get_column_letter(c_i)].width = 28
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def generate_formal_pdf(d, a_comm, a_country, p_badge, d_hash, run_ts):
+    """Kurumsal tasarıma uygun resmi MUN atama mektubu üretir."""
+    pdf = FPDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=False)
+    pdf.add_page()
+
+    pdf.set_fill_color(244, 247, 250)
+    pdf.rect(0, 0, 210, 297, style="F")
+
+    pdf.set_font("Helvetica", "", 8)
+    pdf.set_text_color(71, 85, 105)
+    pdf.set_xy(10, 6)
+    pdf.cell(60, 5, datetime.now().strftime("%d.%m.%Y %H:%M"), align="L")
+    pdf.cell(130, 5, "MODEL UNITED NATIONS - OFFICIAL ALLOCATION LETTER", align="R")
+
+    card_x, card_y, card_w, card_h = 15, 16, 180, 266
+    pdf.set_fill_color(255, 255, 255)
+    pdf.set_draw_color(218, 226, 236)
+    pdf.set_line_width(0.4)
+    pdf.rect(card_x, card_y, card_w, card_h, style="DF")
+
+    pdf.set_xy(card_x, 28)
+    pdf.set_font("Helvetica", "B", 20)
+    pdf.set_text_color(0, 102, 178)
+    pdf.cell(card_w, 10, "MODEL UNITED NATIONS", align="C", ln=True)
+
+    pdf.set_x(card_x)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.set_text_color(71, 85, 105)
+    pdf.cell(card_w, 7, "OFFICIAL ALLOCATION LETTER", align="C", ln=True)
+
+    pdf.set_draw_color(0, 119, 200)
+    pdf.set_line_width(0.9)
+    pdf.line(card_x + 12, 48, card_x + card_w - 12, 48)
+
+    badge_w, badge_h = 74, 8.5
+    badge_x = card_x + (card_w - badge_w) / 2
+    badge_y = 56
+    if "1ST" in p_badge or "2ND" in p_badge or "3RD" in p_badge:
+        pdf.set_fill_color(224, 242, 254)
+        pdf.set_text_color(3, 105, 161)
+    else:
+        pdf.set_fill_color(241, 245, 249)
+        pdf.set_text_color(51, 65, 85)
+    pdf.rect(badge_x, badge_y, badge_w, badge_h, style="F")
+    pdf.set_xy(badge_x, badge_y + 1.5)
+    pdf.set_font("Helvetica", "B", 9.5)
+    pdf.cell(badge_w, 5.5, ascii_safe(p_badge), align="C")
+
+    def draw_section_header(title, y_pos):
+        pdf.set_fill_color(0, 119, 200)
+        pdf.rect(card_x + 12, y_pos, 1.8, 6, style="F")
+        pdf.set_xy(card_x + 16, y_pos)
+        pdf.set_font("Helvetica", "B", 11)
+        pdf.set_text_color(15, 23, 42)
+        pdf.cell(card_w - 28, 6, title, align="L")
+
+    def draw_kv_table(rows, start_y):
+        tbl_x = card_x + 12
+        col1_w = 56
+        col2_w = card_w - 24 - col1_w
+        curr_y = start_y
+        pdf.set_draw_color(226, 232, 240)
+        pdf.set_line_width(0.3)
+
+        for label, value in rows:
+            pdf.set_font("Helvetica", "B", 9)
+            l_lines = pdf.multi_cell(col1_w - 6, 5, ascii_safe(label), split_only=True)
+            pdf.set_font("Helvetica", "", 9.5)
+            v_lines = pdf.multi_cell(col2_w - 6, 5, ascii_safe(value), split_only=True)
+            n_lines = max(len(l_lines), len(v_lines), 1)
+            row_h = max(12, n_lines * 5.2 + 5)
+
+            pdf.set_fill_color(241, 245, 249)
+            pdf.rect(tbl_x, curr_y, col1_w, row_h, style="DF")
+            pdf.set_fill_color(255, 255, 255)
+            pdf.rect(tbl_x + col1_w, curr_y, col2_w, row_h, style="DF")
+
+            l_block_h = len(l_lines) * 5.0
+            pdf.set_xy(tbl_x + 3, curr_y + (row_h - l_block_h) / 2)
+            pdf.set_font("Helvetica", "B", 8.8)
+            pdf.set_text_color(51, 65, 85)
+            pdf.multi_cell(col1_w - 6, 5.0, ascii_safe(label), align="L")
+
+            v_block_h = len(v_lines) * 5.0
+            pdf.set_xy(tbl_x + col1_w + 3, curr_y + (row_h - v_block_h) / 2)
+            pdf.set_font("Helvetica", "", 9.5)
+            pdf.set_text_color(15, 23, 42)
+            pdf.multi_cell(col2_w - 6, 5.0, ascii_safe(value), align="L")
+
+            curr_y += row_h
+        return curr_y
+
+    draw_section_header("DELEGATE INFORMATION", 74)
+    exp_summary = (
+        f"{d['exp_count']} Prior Conferences "
+        f"({d['exec_exp_count']} Exec Team, {d['chair_exp_count']} Chairboard, "
+        f"{d['uni_exp_count']} University, {d['uni_train_count']} Uni Training, "
+        f"{d['admin_press_count']} Admin/Press)"
+    )
+    ai_summary = f"%{d['ai_pct']} AI Detected - Multiplier Applied: {d['mot_mult']}x"
+
+    next_y = draw_kv_table(
+        [
+            ("FULL NAME", d["name"].upper()),
+            ("CONFERENCE\nEXPERIENCE", exp_summary),
+            ("SCORE BREAKDOWN", d["breakdown"]),
+            ("AI DETECTION\n(MOTIVATION LETTER)", ai_summary),
+        ],
+        start_y=84,
+    )
+
+    sec2_y = next_y + 12
+    draw_section_header("COMMITTEE & COUNTRY ASSIGNMENT", sec2_y)
+    draw_kv_table(
+        [
+            ("ASSIGNED COMMITTEE", a_comm),
+            ("REPRESENTED\nCOUNTRY / ROLE", a_country),
+            ("AGENDA ITEM", COMMITTEES[a_comm]["agenda"]),
+        ],
+        start_y=sec2_y + 10,
+    )
+
+    pdf.set_draw_color(203, 213, 225)
+    pdf.line(card_x + 12, 260, card_x + card_w - 12, 260)
+
+    pdf.set_xy(card_x, 263)
+    pdf.set_font("Helvetica", "", 8)
+    pdf.set_text_color(100, 116, 139)
+    pdf.cell(card_w, 4.5, "CONFIDENTIAL & OFFICIAL DOCUMENT - MODEL UNITED NATIONS SECRETARIAT", align="C", ln=True)
+    pdf.set_x(card_x)
+    pdf.cell(card_w, 4.5, f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} - GENERATED: {run_ts}", align="C", ln=True)
+
+    return bytes(pdf.output())
 
 
 def parse_delegates_df(df):
@@ -463,45 +693,32 @@ def solve_both_models(delegates_data):
         else:
             i_fb += 1
 
+        # Görseldeki Excel sütun sırası ile birebir aynı kayıt yapısı
         rec = {
             "Delegate Name": d["name"],
             "Total Experience": d["exp_count"],
+            "Exec Team": d["exec_exp_count"],
+            "Chairboard": d["chair_exp_count"],
+            "Admin / Press": d["admin_press_count"],
+            "University MUN": d["uni_exp_count"],
+            "Uni Trainings": d["uni_train_count"],
+            "AI Detection (%)": f"%{d['ai_pct']}",
+            "Motivation Multiplier": f"{d['mot_mult']}x",
             "Final Weighted Score": d["score"],
-            "Assigned Committee": a_comm or "UNASSIGNED",
-            "Assigned Country": a_country or "UNASSIGNED",
-            "Preference Rank": p_rank,
             "Score Breakdown": d["breakdown"],
             "Conferences": d["conf_history"],
             "Awards": d["awards"],
-            "AI Detection (%)": f"%{d['ai_pct']}",
-            "Motivation Multiplier": f"{d['mot_mult']}x",
+            "Assigned Committee": a_comm or "UNASSIGNED",
+            "Preference Rank": p_rank,
+            "Assigned Country": a_country or "UNASSIGNED",
         }
         d_hash = compute_sha256_text(json.dumps(rec, sort_keys=True, ensure_ascii=False))
         rec["Verification SHA-256"] = d_hash[:16].upper()
         output_rows.append(rec)
 
         if a_comm and a_country:
-            pdf = FPDF()
-            pdf.add_page()
-            pdf.set_font("Helvetica", "B", 16)
-            pdf.cell(0, 10, "MODEL UNITED NATIONS", ln=True, align="C")
-            pdf.set_font("Helvetica", "B", 12)
-            pdf.cell(0, 8, "OFFICIAL ALLOCATION LETTER", ln=True, align="C")
-            pdf.ln(6)
-            pdf.set_font("Helvetica", "", 11)
-            lines = [
-                f"STATUS: {p_badge}",
-                f"DELEGATE NAME: {ascii_safe(d['name'].upper())}",
-                f"ASSIGNED COMMITTEE: {ascii_safe(a_comm)}",
-                f"REPRESENTED COUNTRY / ROLE: {ascii_safe(a_country)}",
-                f"AGENDA: {ascii_safe(COMMITTEES[a_comm]['agenda'])}",
-                f"SCORE BREAKDOWN: {ascii_safe(d['breakdown'])}",
-                f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} | GENERATED: {run_ts}",
-            ]
-            for line in lines:
-                pdf.set_x(pdf.l_margin)
-                pdf.multi_cell(pdf.epw, 8, line)
-            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", bytes(pdf.output())))
+            pdf_bytes = generate_formal_pdf(d, a_comm, a_country, p_badge, d_hash, run_ts)
+            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", pdf_bytes))
 
     n = len(delegates_data)
     g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
@@ -517,7 +734,7 @@ def solve_both_models(delegates_data):
 
 
 # ==========================================
-# 2. STREAMLIT KULLANICI ARAYÜZÜ (GİRİŞ SEÇİMİ EN BAŞTA)
+# 2. STREAMLIT KULLANICI ARAYÜZÜ
 # ==========================================
 if "manual_delegates" not in st.session_state:
     st.session_state.manual_delegates = []
@@ -614,7 +831,7 @@ if df_in is not None and len(df_in) > 0:
         st.dataframe(df_in, use_container_width=True)
 
     if st.button("🚀 Optimizasyonu Çalıştır (MILP vs. Greedy)", type="primary"):
-        with st.spinner("Global optimizasyon modeli çözülüyor ve PDF mektupları üretiliyor..."):
+        with st.spinner("Global optimizasyon modeli çözülüyor ve kurumsal Excel/PDF raporları üretiliyor..."):
             delegates_list, ai_status = parse_delegates_df(df_in)
             results, bench, pdfs = solve_both_models(delegates_list)
 
@@ -637,25 +854,32 @@ if df_in is not None and len(df_in) > 0:
         res_df = pd.DataFrame(results)
         st.dataframe(res_df, use_container_width=True)
 
-        excel_buf = io.BytesIO()
-        with pd.ExcelWriter(excel_buf, engine="openpyxl") as writer:
-            res_df.to_excel(writer, index=False, sheet_name="Allocation Data")
-
-        zip_buf = io.BytesIO()
-        with zipfile.ZipFile(zip_buf, "w") as zf:
-            for fname, fbytes in pdfs:
-                zf.writestr(fname, fbytes)
+        styled_excel_bytes = generate_styled_excel(res_df, bench)
 
         d1, d2 = st.columns(2)
         d1.download_button(
             "📥 Sonuç Excel Dosyasını İndir (.xlsx)",
-            data=excel_buf.getvalue(),
+            data=styled_excel_bytes,
             file_name="MUN_Assignment_Result.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
-        d2.download_button(
-            "📄 Tüm PDF Atama Mektuplarını İndir (.zip)",
-            data=zip_buf.getvalue(),
-            file_name="MUN_Allocation_Letters.zip",
-            mime="application/zip",
-        )
+
+        if len(pdfs) == 1:
+            single_name, single_bytes = pdfs[0]
+            d2.download_button(
+                "📄 Resmi Atama Mektubunu İndir (.pdf)",
+                data=single_bytes,
+                file_name=single_name,
+                mime="application/pdf",
+            )
+        elif len(pdfs) > 1:
+            zip_buf = io.BytesIO()
+            with zipfile.ZipFile(zip_buf, "w") as zf:
+                for fname, fbytes in pdfs:
+                    zf.writestr(fname, fbytes)
+            d2.download_button(
+                f"📄 Tüm Resmi Atama Mektuplarını İndir ({len(pdfs)} Adet .zip)",
+                data=zip_buf.getvalue(),
+                file_name="MUN_Allocation_Letters.zip",
+                mime="application/zip",
+            )
