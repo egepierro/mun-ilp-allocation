@@ -11,7 +11,7 @@ import time
 import zipfile
 import openpyxl
 import pandas as pd
-from pulp import LpMaximize, LpProblem, LpVariable, lpSum
+from pulp import LpBinary, LpMaximize, LpProblem, LpVariable, lpSum
 import streamlit as st
 
 st.set_page_config(
@@ -373,7 +373,7 @@ def solve_both_models(delegates_data):
     t1 = time.perf_counter()
     model = LpProblem("Global-MUN-Assignment", LpMaximize)
     X = {
-        (d["id"], cname, country): LpVariable(f"x_{d['id']}_{cname}_{country}", cat="Binary")
+        (d["id"], cname, country): LpVariable(f"x_{d['id']}_{cname}_{country.replace(' ', '_')}", cat=LpBinary)
         for d in delegates_data for cname, cinfo in COMMITTEES.items() for country, _ in cinfo["ranked_countries"]
     }
 
