@@ -2,4 +2,4 @@ streamlit
 pandas
 openpyxl
 pulp
-xhtml2pdf
+fpdf2
