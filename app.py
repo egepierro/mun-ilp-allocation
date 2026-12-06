@@ -8,7 +8,6 @@ import math
 import os
 import re
 import time
-import zipfile
 import numpy as np
 import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -314,10 +313,8 @@ def generate_styled_excel(res_df):
     return out.getvalue()
 
 
-def generate_formal_pdf(d, a_comm, a_country, p_badge, d_hash, run_ts):
-    """Kurumsal tasarıma uygun resmi MUN atama mektubu üretir."""
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
-    pdf.set_auto_page_break(auto=False)
+def add_formal_pdf_page(pdf, d, a_comm, a_country, p_badge, d_hash, run_ts):
+    """Mevcut FPDF belgesine delege için yeni bir kurumsal atama sayfası ekler."""
     pdf.add_page()
 
     pdf.set_fill_color(244, 247, 250)
@@ -446,8 +443,6 @@ def generate_formal_pdf(d, a_comm, a_country, p_badge, d_hash, run_ts):
     pdf.cell(card_w, 4.5, "CONFIDENTIAL & OFFICIAL DOCUMENT - MODEL UNITED NATIONS SECRETARIAT", align="C", ln=True)
     pdf.set_x(card_x)
     pdf.cell(card_w, 4.5, f"VERIFICATION ID: SHA256-{d_hash[:16].upper()} - GENERATED: {run_ts}", align="C", ln=True)
-
-    return bytes(pdf.output())
 
 
 def parse_delegates_df(df):
@@ -596,7 +591,11 @@ def solve_ilp_model(delegates_data):
                 did, cname, cnt = var_keys[k_i]
                 assigned_map[did] = (cname, cnt)
 
-    output_rows, pdf_buffers = [], []
+    output_rows = []
+    combined_pdf = FPDF(orientation="P", unit="mm", format="A4")
+    combined_pdf.set_auto_page_break(auto=False)
+    assigned_count = 0
+
     run_ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     i_p1 = i_p2 = i_p3 = i_fb = 0
 
@@ -643,8 +642,8 @@ def solve_ilp_model(delegates_data):
         output_rows.append(rec)
 
         if a_comm and a_country:
-            pdf_bytes = generate_formal_pdf(d, a_comm, a_country, p_badge, d_hash, run_ts)
-            pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", pdf_bytes))
+            add_formal_pdf_page(combined_pdf, d, a_comm, a_country, p_badge, d_hash, run_ts)
+            assigned_count += 1
 
     n = len(delegates_data)
     i_sat = round((i_p1 * 100 + i_p2 * 60 + i_p3 * 30) / n, 1) if n else 0
@@ -660,7 +659,8 @@ def solve_ilp_model(delegates_data):
         "ms": ilp_ms,
         "n": n,
     }
-    return output_rows, metrics, pdf_buffers
+    pdf_bytes = bytes(combined_pdf.output()) if assigned_count > 0 else b""
+    return output_rows, metrics, pdf_bytes, assigned_count
 
 
 # ==========================================
@@ -763,7 +763,7 @@ if df_in is not None and len(df_in) > 0:
     if st.button("🚀 ILP Optimizasyonunu Çalıştır", type="primary"):
         with st.spinner("Global optimizasyon modeli çözülüyor ve kurumsal Excel/PDF raporları üretiliyor..."):
             delegates_list, ai_status = parse_delegates_df(df_in)
-            results, metrics, pdfs = solve_ilp_model(delegates_list)
+            results, metrics, pdf_bytes, assigned_count = solve_ilp_model(delegates_list)
 
         st.info(f"🧠 **Delegasyon Niyet Mektubu AI Analizi:** {ai_status}")
 
@@ -793,22 +793,15 @@ if df_in is not None and len(df_in) > 0:
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
-        if len(pdfs) == 1:
-            single_name, single_bytes = pdfs[0]
-            d2.download_button(
-                "📄 Resmi Atama Mektubunu İndir (.pdf)",
-                data=single_bytes,
-                file_name=single_name,
-                mime="application/pdf",
+        if pdf_bytes:
+            pdf_filename = (
+                f"{sanitize_filename(delegates_list[0]['name'], 1)}_Letter.pdf"
+                if assigned_count == 1
+                else "MUN_Allocation_Letters.pdf"
             )
-        elif len(pdfs) > 1:
-            zip_buf = io.BytesIO()
-            with zipfile.ZipFile(zip_buf, "w") as zf:
-                for fname, fbytes in pdfs:
-                    zf.writestr(fname, fbytes)
             d2.download_button(
-                f"📄 Tüm Resmi Atama Mektuplarını İndir ({len(pdfs)} Adet .zip)",
-                data=zip_buf.getvalue(),
-                file_name="MUN_Allocation_Letters.zip",
-                mime="application/zip",
+                f"📄 Resmi Atama Mektuplarını İndir ({assigned_count} Sayfa .pdf)",
+                data=pdf_bytes,
+                file_name=pdf_filename,
+                mime="application/pdf",
             )
