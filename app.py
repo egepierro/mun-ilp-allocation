@@ -739,6 +739,16 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
             st.rerun()
 
 elif input_mode == "📂 Excel / CSV Dosyası Yükle":
+    with st.expander("📋 Örnek Excel Formatı ve Sütun Kuralları", expanded=True):
+        st.markdown(
+            "- **`Full Name`**: Delegenin adı soyadı *(Zorunlu)*\n"
+            "- **`Conferences`**: Katıldığı MUN'lar `|` ile ayrılır, ödül/rol parantez içinde yazılır\n"
+            "- **`Motivation Letter`**: Niyet mektubu metni *(İlk dolu satır tüm delegasyon için baz alınır)*\n"
+            "- **`Pref 1`, `Pref 2`, `Pref 3`**: Komite tercihleri *(`HCC`, `H-UNSC`, `NATO`, `DISEC`, `SOCHUM`, `UNODC`)*"
+        )
+        if os.path.exists("ekrangoruntusu.png"):
+            st.image("ekrangoruntusu.png", caption="Örnek Excel Dosyası Görünümü", use_container_width=True)
+
     uploaded_file = st.file_uploader("Delege Listesi Dosyasını Seçin (.xlsx veya .csv)", type=["xlsx", "csv"])
     if uploaded_file is not None:
         df_in = pd.read_csv(uploaded_file) if uploaded_file.name.endswith(".csv") else pd.read_excel(uploaded_file)
