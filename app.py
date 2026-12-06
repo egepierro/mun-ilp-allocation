@@ -24,7 +24,7 @@ st.set_page_config(
 )
 
 st.title("🌐 Global MUN Capacity & Preference Optimization System")
-st.caption("Lexicographic Integer Linear Programming (MILP) vs. Classical Greedy Baseline | TÜBİTAK Araştırma Projesi")
+st.caption("Lexicographic Integer Linear Programming (Exact MILP) Model | TÜBİTAK Araştırma Projesi")
 
 # ==========================================
 # 1. SABİTLER, KATSAYILAR & DIŞ CSV OKUMA
@@ -253,8 +253,8 @@ def match_preference(user_pref):
     return matches[0] if matches else ""
 
 
-def generate_styled_excel(res_df, bench):
-    """Görseldeki kurumsal mavi başlıklı, filtreli ve zebra satırlı Excel raporunu üretir."""
+def generate_styled_excel(res_df):
+    """Kurumsal mavi başlıklı, filtreli ve zebra satırlı Excel raporunu üretir."""
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Allocation Data"
@@ -308,37 +308,6 @@ def generate_styled_excel(res_df, bench):
             if val_len > max_len:
                 max_len = val_len
         ws.column_dimensions[col_letter].width = min(max_len + 4, 65)
-
-    # İkinci sekme: Algoritma Kıyaslama Özeti
-    ws2 = wb.create_sheet(title="Benchmark Summary")
-    ws2.append(["Metric", "Classical Greedy Baseline", "Exact MILP Model", "Difference"])
-    for c_idx in range(1, 5):
-        c = ws2.cell(row=1, column=c_idx)
-        c.fill = header_fill
-        c.font = header_font
-        c.alignment = Alignment(horizontal="center", vertical="center")
-    ws2.row_dimensions[1].height = 26
-
-    summary_rows = [
-        ["Total Delegates", bench["n"], bench["n"], 0],
-        ["1st Preference Placements", bench["greedy"]["p1"], bench["ilp"]["p1"], bench["ilp"]["p1"] - bench["greedy"]["p1"]],
-        ["2nd Preference Placements", bench["greedy"]["p2"], bench["ilp"]["p2"], bench["ilp"]["p2"] - bench["greedy"]["p2"]],
-        ["3rd Preference Placements", bench["greedy"]["p3"], bench["ilp"]["p3"], bench["ilp"]["p3"] - bench["greedy"]["p3"]],
-        ["Fallback / Outside Top 3", bench["greedy"]["fb"], bench["ilp"]["fb"], bench["ilp"]["fb"] - bench["greedy"]["fb"]],
-        ["Weighted Satisfaction (%)", bench["greedy"]["sat"], bench["ilp"]["sat"], round(bench["ilp"]["sat"] - bench["greedy"]["sat"], 1)],
-        ["Global Objective Value", bench["greedy"]["obj"], bench["ilp"]["obj"], round(bench["ilp"]["obj"] - bench["greedy"]["obj"], 2)],
-        ["Solver Runtime (ms)", bench["greedy"]["ms"], bench["ilp"]["ms"], round(bench["ilp"]["ms"] - bench["greedy"]["ms"], 2)],
-    ]
-    for r_i, s_row in enumerate(summary_rows, start=2):
-        ws2.append(s_row)
-        ws2.row_dimensions[r_i].height = 21
-        for c_i in range(1, 5):
-            cell = ws2.cell(row=r_i, column=c_i)
-            cell.border = cell_border
-            cell.font = body_font
-            cell.fill = even_fill if r_i % 2 == 0 else odd_fill
-    for c_i in range(1, 5):
-        ws2.column_dimensions[get_column_letter(c_i)].width = 28
 
     out = io.BytesIO()
     wb.save(out)
@@ -553,54 +522,12 @@ def parse_delegates_df(df):
     return delegates, ai_status
 
 
-def solve_both_models(delegates_data):
+def solve_ilp_model(delegates_data):
     max_countries = max(len(c["ranked_countries"]) for c in COMMITTEES.values())
     max_diff = max(c["difficulty_weight"] for c in COMMITTEES.values())
     step = max(50, math.ceil(max_countries * max_diff) + 2)
     P4, P3, P2, P1 = 1, step, step ** 2, step ** 3
 
-    # 1. GREEDY BASELINE
-    t0 = time.perf_counter()
-    sorted_dels = sorted(delegates_data, key=lambda x: x["score"], reverse=True)
-    occ = {c: set() for c in COMMITTEES}
-    g_p1 = g_p2 = g_p3 = g_fb = 0
-    g_obj = 0.0
-
-    for d in sorted_dels:
-        score, prefs = d["score"], d["prefs"]
-        ordered = list(dict.fromkeys([c for p in prefs for c in COMMITTEES if c.lower() == p] + list(COMMITTEES.keys())))
-        assigned = False
-        for cname in ordered:
-            cinfo = COMMITTEES[cname]
-            if len(occ[cname]) >= cinfo["max_capacity"] or score < cinfo["min_score"]:
-                continue
-            tot_c = len(cinfo["ranked_countries"])
-            for idx, (country, min_cs) in enumerate(cinfo["ranked_countries"]):
-                if country not in occ[cname] and score >= min_cs:
-                    occ[cname].add(country)
-                    assigned = True
-                    cc = cname.lower()
-                    if cc == prefs[0]:
-                        g_p1 += 1
-                        cw = P1
-                    elif cc == prefs[1]:
-                        g_p2 += 1
-                        cw = P2
-                    elif cc == prefs[2]:
-                        g_p3 += 1
-                        cw = P3
-                    else:
-                        g_fb += 1
-                        cw = P4
-                    g_obj += cw * (1 + score) * (tot_c - idx) * cinfo["difficulty_weight"]
-                    break
-            if assigned:
-                break
-        if not assigned:
-            g_fb += 1
-    g_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
-    # 2. EXACT INTEGER LINEAR PROGRAMMING (HiGHS MILP)
     t1 = time.perf_counter()
     var_keys = []
     c_vec = []
@@ -693,7 +620,6 @@ def solve_both_models(delegates_data):
         else:
             i_fb += 1
 
-        # Görseldeki Excel sütun sırası ile birebir aynı kayıt yapısı
         rec = {
             "Delegate Name": d["name"],
             "Total Experience": d["exp_count"],
@@ -721,16 +647,20 @@ def solve_both_models(delegates_data):
             pdf_buffers.append((f"{sanitize_filename(d['name'], d['id'])}_Letter.pdf", pdf_bytes))
 
     n = len(delegates_data)
-    g_sat = round((g_p1 * 100 + g_p2 * 60 + g_p3 * 30) / n, 1) if n else 0
     i_sat = round((i_p1 * 100 + i_p2 * 60 + i_p3 * 30) / n, 1) if n else 0
     ilp_obj = round(-float(res.fun), 2) if res.fun is not None else 0.0
 
-    bench = {
-        "greedy": {"p1": g_p1, "p2": g_p2, "p3": g_p3, "fb": g_fb, "sat": g_sat, "obj": round(g_obj, 2), "ms": g_ms},
-        "ilp": {"p1": i_p1, "p2": i_p2, "p3": i_p3, "fb": i_fb, "sat": i_sat, "obj": ilp_obj, "ms": ilp_ms},
+    metrics = {
+        "p1": i_p1,
+        "p2": i_p2,
+        "p3": i_p3,
+        "fb": i_fb,
+        "sat": i_sat,
+        "obj": ilp_obj,
+        "ms": ilp_ms,
         "n": n,
     }
-    return output_rows, bench, pdf_buffers
+    return output_rows, metrics, pdf_buffers
 
 
 # ==========================================
@@ -830,23 +760,22 @@ if df_in is not None and len(df_in) > 0:
     with st.expander("Girilen / Yüklenen Ham Veriyi Önizle", expanded=(input_mode.startswith("✍️"))):
         st.dataframe(df_in, use_container_width=True)
 
-    if st.button("🚀 Optimizasyonu Çalıştır (MILP vs. Greedy)", type="primary"):
+    if st.button("🚀 ILP Optimizasyonunu Çalıştır", type="primary"):
         with st.spinner("Global optimizasyon modeli çözülüyor ve kurumsal Excel/PDF raporları üretiliyor..."):
             delegates_list, ai_status = parse_delegates_df(df_in)
-            results, bench, pdfs = solve_both_models(delegates_list)
+            results, metrics, pdfs = solve_ilp_model(delegates_list)
 
         st.info(f"🧠 **Delegasyon Niyet Mektubu AI Analizi:** {ai_status}")
 
-        st.subheader("📊 Algoritma Kıyaslama Özeti (Greedy Baseline vs. ILP Modelimiz)")
+        st.subheader("📊 ILP Optimizasyon Sonuç Özeti")
         c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Ağırlıklı Memnuniyet (ILP)", f"%{bench['ilp']['sat']}", f"{bench['ilp']['sat'] - bench['greedy']['sat']:+.1f} puan (Greedy: %{bench['greedy']['sat']})")
-        c2.metric("1. Tercih Yerleşimi", f"{bench['ilp']['p1']} / {bench['n']}", f"{bench['ilp']['p1'] - bench['greedy']['p1']:+d} delege")
-        c3.metric("2. Tercih Yerleşimi", f"{bench['ilp']['p2']} / {bench['n']}", f"{bench['ilp']['p2'] - bench['greedy']['p2']:+d} delege")
-        c4.metric("Çözüm Süresi (MILP Solver)", f"{bench['ilp']['ms']} ms", "Gerçek Zamanlı")
+        c1.metric("Ağırlıklı Tercih Memnuniyeti", f"%{metrics['sat']}")
+        c2.metric("1. Tercih Yerleşimi", f"{metrics['p1']} / {metrics['n']}")
+        c3.metric("2. Tercih Yerleşimi", f"{metrics['p2']} / {metrics['n']}")
+        c4.metric("Çözüm Süresi (MILP Solver)", f"{metrics['ms']} ms")
 
         chart_df = pd.DataFrame({
-            "Klasik Greedy": [bench["greedy"]["p1"], bench["greedy"]["p2"], bench["greedy"]["p3"], bench["greedy"]["fb"]],
-            "ILP Modelimiz": [bench["ilp"]["p1"], bench["ilp"]["p2"], bench["ilp"]["p3"], bench["ilp"]["fb"]],
+            "Yerleşen Delege Sayısı": [metrics["p1"], metrics["p2"], metrics["p3"], metrics["fb"]],
         }, index=["1. Tercih", "2. Tercih", "3. Tercih", "Tercih Dışı"])
         st.bar_chart(chart_df)
 
@@ -854,7 +783,7 @@ if df_in is not None and len(df_in) > 0:
         res_df = pd.DataFrame(results)
         st.dataframe(res_df, use_container_width=True)
 
-        styled_excel_bytes = generate_styled_excel(res_df, bench)
+        styled_excel_bytes = generate_styled_excel(res_df)
 
         d1, d2 = st.columns(2)
         d1.download_button(
