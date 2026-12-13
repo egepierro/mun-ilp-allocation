@@ -173,36 +173,51 @@ UNIVERSITY_MUNS, UNIVERSITY_TRAINS = load_external_databases()
 
 
 def analyze_motivation_letter(text):
-    if not isinstance(text, str) or len(text.strip()) < 30:
-        return 0, 0.90, "Insufficient / Too Short (0.90x Penalty)"
+    if not isinstance(text, str) or not text.strip():
+        return 0, 0.90, "Missing / Empty Letter (0.90x Penalty)"
     clean_text = text.strip()
     words = re.findall(r"\b[a-zA-ZçğıöşüÇĞİÖŞÜ']+\b", clean_text.lower())
-    sentences = [s.strip() for s in re.split(r"[.!?]+", clean_text) if len(s.strip()) > 2]
-    if len(words) < 15:
-        return 0, 0.90, "Too Short (<15 words) (0.90x Penalty)"
+    word_count = len(words)
 
-    ttr = len(set(words)) / len(words)
-    ttr_ai_score = max(0.0, min(100.0, (0.78 - ttr) * 220))
-    if len(sentences) > 1:
+    if word_count < 50:
+        return 0, 0.90, f"Too Short ({word_count} words < 50 min) (0.90x Penalty)"
+    if word_count > 200:
+        return 0, 0.90, f"Too Long ({word_count} words > 200 max) (0.90x Penalty)"
+
+    sentences = [s.strip() for s in re.split(r"[.!?]+", clean_text) if len(s.strip()) > 2]
+
+    # 1. Klişe LLM kalıpları (Yalnızca bariz yapay zeka kelimeleri puan üretir)
+    buzz_hits = sum(1 for bw in AI_BUZZWORDS if re.search(rf"\b{re.escape(bw)}\b", clean_text.lower()))
+    buzz_score = min(65.0, buzz_hits * 22.0)
+
+    # 2. Robotik cümle tekdüzeliği (İnsanların doğal cümlelerini cezalandırmaz)
+    if len(sentences) >= 3:
         sent_lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
         mean_len = sum(sent_lengths) / len(sent_lengths)
         std_dev = math.sqrt(sum((x - mean_len) ** 2 for x in sent_lengths) / len(sent_lengths))
-        burstiness_ai_score = max(0.0, min(100.0, (8.5 - std_dev) * 14))
+        if std_dev < 3.5 and mean_len > 14:
+            uniformity_score = min(25.0, (3.5 - std_dev) * 10.0)
+        else:
+            uniformity_score = 0.0
     else:
-        burstiness_ai_score = 50.0
+        uniformity_score = 0.0
 
-    buzz_hits = sum(1 for bw in AI_BUZZWORDS if bw in clean_text.lower())
-    buzz_ai_score = min(100.0, buzz_hits * 18.0)
-    ai_percentage = max(2, min(99, int(round((burstiness_ai_score * 0.45) + (buzz_ai_score * 0.35) + (ttr_ai_score * 0.20)))))
+    # 3. Kelime tekrarı (TTR aşırı düşükse devreye girer)
+    ttr = len(set(words)) / word_count
+    if ttr < 0.48:
+        repetition_score = min(15.0, (0.48 - ttr) * 80.0)
+    else:
+        repetition_score = 0.0
 
-    if ai_percentage <= 25:
-        return ai_percentage, 1.15, f"%{ai_percentage} AI (Human / Original - 1.15x Bonus)"
-    elif ai_percentage <= 50:
-        return ai_percentage, 1.00, f"%{ai_percentage} AI (Acceptable - 1.00x Neutral)"
-    elif ai_percentage <= 75:
-        return ai_percentage, 0.85, f"%{ai_percentage} AI (High AI Probability - 0.85x Penalty)"
-    return ai_percentage, 0.65, f"%{ai_percentage} AI (AI Generated - 0.65x Heavy Penalty)"
+    ai_percentage = max(0, min(99, int(round(buzz_score + uniformity_score + repetition_score))))
 
+    if ai_percentage <= 15:
+        return ai_percentage, 1.15, f"%{ai_percentage} AI ({word_count} words | Human / Original - 1.15x Bonus)"
+    elif ai_percentage <= 40:
+        return ai_percentage, 1.00, f"%{ai_percentage} AI ({word_count} words | Acceptable - 1.00x Neutral)"
+    elif ai_percentage <= 70:
+        return ai_percentage, 0.85, f"%{ai_percentage} AI ({word_count} words | High AI Probability - 0.85x Penalty)"
+    return ai_percentage, 0.65, f"%{ai_percentage} AI ({word_count} words | AI Generated - 0.65x Heavy Penalty)"
 
 def detect_staff_role(tag_text):
     if not tag_text:
@@ -696,7 +711,7 @@ comm_options = list(COMMITTEES.keys())
 if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
     st.markdown("---")
     shared_mot_input = st.text_area(
-        "📝 Ortak / Bireysel Motivation Letter (Niyet Mektubu)",
+        "📝 Ortak / Bireysel Motivation Letter (50-200 Kelime)",
         placeholder="Having participated in multiple crisis and General Assembly committees, we aim to contribute high-impact working papers and constructive bloc leadership...",
         height=100,
     )
