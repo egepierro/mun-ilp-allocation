@@ -15,6 +15,7 @@ from openpyxl.utils import get_column_letter
 import pandas as pd
 from scipy.optimize import Bounds, LinearConstraint, milp
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(
     page_title="Global MUN Allocation & ILP Optimization System",
@@ -174,23 +175,21 @@ UNIVERSITY_MUNS, UNIVERSITY_TRAINS = load_external_databases()
 
 def analyze_motivation_letter(text):
     if not isinstance(text, str) or not text.strip():
-        return 0, 0.90, "Missing / Empty Letter (0.90x Penalty)"
+        return 0, 0, 0.90, "Missing / Empty Letter (0 words | 0.90x Penalty)"
     clean_text = text.strip()
     words = re.findall(r"\b[a-zA-ZçğıöşüÇĞİÖŞÜ']+\b", clean_text.lower())
     word_count = len(words)
 
     if word_count < 50:
-        return 0, 0.90, f"Too Short ({word_count} words < 50 min) (0.90x Penalty)"
+        return 0, word_count, 0.90, f"Too Short ({word_count} words < 50 min | 0.90x Penalty)"
     if word_count > 200:
-        return 0, 0.90, f"Too Long ({word_count} words > 200 max) (0.90x Penalty)"
+        return 0, word_count, 0.90, f"Too Long ({word_count} words > 200 max | 0.90x Penalty)"
 
     sentences = [s.strip() for s in re.split(r"[.!?]+", clean_text) if len(s.strip()) > 2]
 
-    # 1. Klişe LLM kalıpları (Yalnızca bariz yapay zeka kelimeleri puan üretir)
     buzz_hits = sum(1 for bw in AI_BUZZWORDS if re.search(rf"\b{re.escape(bw)}\b", clean_text.lower()))
     buzz_score = min(65.0, buzz_hits * 22.0)
 
-    # 2. Robotik cümle tekdüzeliği (İnsanların doğal cümlelerini cezalandırmaz)
     if len(sentences) >= 3:
         sent_lengths = [len(re.findall(r"\b\w+\b", s)) for s in sentences]
         mean_len = sum(sent_lengths) / len(sent_lengths)
@@ -202,7 +201,6 @@ def analyze_motivation_letter(text):
     else:
         uniformity_score = 0.0
 
-    # 3. Kelime tekrarı (TTR aşırı düşükse devreye girer)
     ttr = len(set(words)) / word_count
     if ttr < 0.48:
         repetition_score = min(15.0, (0.48 - ttr) * 80.0)
@@ -212,12 +210,12 @@ def analyze_motivation_letter(text):
     ai_percentage = max(0, min(99, int(round(buzz_score + uniformity_score + repetition_score))))
 
     if ai_percentage <= 15:
-        return ai_percentage, 1.15, f"%{ai_percentage} AI ({word_count} words | Human / Original - 1.15x Bonus)"
+        return ai_percentage, word_count, 1.15, f"%{ai_percentage} AI ({word_count} words | Human / Original - 1.15x Bonus)"
     elif ai_percentage <= 40:
-        return ai_percentage, 1.00, f"%{ai_percentage} AI ({word_count} words | Acceptable - 1.00x Neutral)"
+        return ai_percentage, word_count, 1.00, f"%{ai_percentage} AI ({word_count} words | Acceptable - 1.00x Neutral)"
     elif ai_percentage <= 70:
-        return ai_percentage, 0.85, f"%{ai_percentage} AI ({word_count} words | High AI Probability - 0.85x Penalty)"
-    return ai_percentage, 0.65, f"%{ai_percentage} AI ({word_count} words | AI Generated - 0.65x Heavy Penalty)"
+        return ai_percentage, word_count, 0.85, f"%{ai_percentage} AI ({word_count} words | High AI Probability - 0.85x Penalty)"
+    return ai_percentage, word_count, 0.65, f"%{ai_percentage} AI ({word_count} words | AI Generated - 0.65x Heavy Penalty)"
 
 def detect_staff_role(tag_text):
     if not tag_text:
@@ -711,9 +709,37 @@ comm_options = list(COMMITTEES.keys())
 if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
     st.markdown("---")
     shared_mot_input = st.text_area(
-        "📝 Ortak / Bireysel Motivation Letter (50-200 Kelime)",
+        "📝 Ortak / Bireysel Motivation Letter (50–200 Kelime)",
         placeholder="Having participated in multiple crisis and General Assembly committees, we aim to contribute high-impact working papers and constructive bloc leadership...",
-        height=100,
+        height=120,
+    )
+    mot_word_count = len(re.findall(r"\b[a-zA-ZçğıöşüÇĞİÖŞÜ']+\b", shared_mot_input))
+
+    components.html(
+        f"""
+        <div id="live-wc" style="text-align: right; font-family: sans-serif; font-size: 13px; color: #f59e0b; padding-right: 4px;">
+            <b>{mot_word_count} / 200 kelime</b> (50–200 kelime aralığı)
+        </div>
+        <script>
+            const parentDoc = window.parent.document;
+            const textareas = parentDoc.querySelectorAll('textarea');
+            const target = textareas[textareas.length - 1];
+            const counter = document.getElementById('live-wc');
+            function updateCount() {{
+                const text = target ? target.value.trim() : "";
+                const words = text ? text.match(/[a-zA-ZçğıöşüÇĞİÖŞÜ']+/g) : [];
+                const count = words ? words.length : 0;
+                const ok = count >= 50 && count <= 200;
+                counter.style.color = ok ? '#10b981' : '#f59e0b';
+                counter.innerHTML = '<b>' + count + ' / 200 kelime</b> (' + (ok ? 'Uygun aralık' : '50–200 kelime aralığı') + ')';
+            }}
+            if (target) {{
+                target.addEventListener('input', updateCount);
+                updateCount();
+            }}
+        </script>
+        """,
+        height=28,
     )
 
     with st.form("manual_delegate_form", clear_on_submit=True):
