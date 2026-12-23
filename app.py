@@ -759,7 +759,7 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
     b1, b2, b3, b4 = st.columns(4)
     if b1.button("🎓 Üniversite MUN", use_container_width=True):
         st.session_state.mun_cat = "uni"
-    if b2.button("📚 Uni Training", use_container_width=True):
+    if b2.button("📚 Üniversite Training", use_container_width=True):
         st.session_state.mun_cat = "train"
     if b3.button("🏫 Önemli Lise MUN", use_container_width=True):
         st.session_state.mun_cat = "hs"
