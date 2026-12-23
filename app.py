@@ -757,13 +757,13 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
 
     st.markdown("**1️⃣ Katıldığı MUN Kategorisini Seçin**")
     b1, b2, b3, b4 = st.columns(4)
-    if b1.button("🎓 Üniversite MUN", use_container_width=True, type="primary" if st.session_state.mun_cat == "uni" else "secondary"):
+    if b1.button("🎓 Üniversite MUN", use_container_width=True):
         st.session_state.mun_cat = "uni"
-    if b2.button("📚 Uni Training", use_container_width=True, type="primary" if st.session_state.mun_cat == "train" else "secondary"):
+    if b2.button("📚 Uni Training", use_container_width=True):
         st.session_state.mun_cat = "train"
-    if b3.button("🏫 Önemli Lise MUN", use_container_width=True, type="primary" if st.session_state.mun_cat == "hs" else "secondary"):
+    if b3.button("🏫 Önemli Lise MUN", use_container_width=True):
         st.session_state.mun_cat = "hs"
-    if b4.button("➕ Diğer", use_container_width=True, type="primary" if st.session_state.mun_cat == "other" else "secondary"):
+    if b4.button("➕ Diğer", use_container_width=True):
         st.session_state.mun_cat = "other"
 
     role_options = [
