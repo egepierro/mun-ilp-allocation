@@ -710,7 +710,6 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
     st.markdown("---")
     shared_mot_input = st.text_area(
         "📝 Ortak / Bireysel Motivation Letter (50–200 Kelime)",
-        placeholder="Having participated in multiple crisis and General Assembly committees, we aim to contribute high-impact working papers and constructive bloc leadership...",
         height=120,
     )
     mot_word_count = len(re.findall(r"\b[a-zA-ZçğıöşüÇĞİÖŞÜ']+\b", shared_mot_input))
