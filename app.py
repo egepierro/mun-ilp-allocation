@@ -435,7 +435,7 @@ def add_formal_pdf_page(pdf, d, a_comm, a_country, p_badge, d_hash, run_ts):
         f"{d['uni_exp_count']} University, {d['uni_train_count']} Uni Training, "
         f"{d['admin_press_count']} Admin/Press)"
     )
-    ai_summary = f"%{d['ai_pct']} AI Detected - Multiplier Applied: {d['mot_mult']}x"
+    ai_summary = f"%{d['ai_pct']} AI Detected ({d['mot_wc']} Words) - Multiplier Applied: {d['mot_mult']}x"
 
     next_y = draw_kv_table(
         [
@@ -476,7 +476,7 @@ def parse_delegates_df(df):
         if valid:
             shared_mot = valid[0]
 
-    ai_pct, mot_mult, ai_status = analyze_motivation_letter(shared_mot)
+    ai_pct, mot_wc, mot_mult, ai_status = analyze_motivation_letter(shared_mot)
     delegates = []
     for idx, row in df.iterrows():
         d_id = idx + 1
@@ -533,7 +533,7 @@ def parse_delegates_df(df):
             "uni_exp_count": uni_cnt, "uni_train_count": train_cnt,
             "conf_history": ", ".join(history_list) if history_list else "None",
             "awards": ", ".join(awards_list) if awards_list else "No Awards",
-            "ai_pct": ai_pct, "ai_status": ai_status, "mot_mult": mot_mult,
+            "ai_pct": ai_pct, "mot_wc": mot_wc, "ai_status": ai_status, "mot_mult": mot_mult,
             "score": final_s,
             "breakdown": f"Exp: {exp_s} + Award: {aw_s} + Early: {early_bonus} | Raw: {raw_s} x AI({mot_mult}) = {final_s}",
             "prefs": [p1.lower(), p2.lower(), p3.lower()],
@@ -835,7 +835,14 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
                 st.rerun()
             else:
                 st.warning("Lütfen delege adını boş bırakmayın.")
-
+    if st.session_state.manual_delegates:
+        for item in st.session_state.manual_delegates:
+            item["Motivation Letter"] = shared_mot_input.strip()
+        df_in = pd.DataFrame(st.session_state.manual_delegates)
+        source_label = f"Elle Girilen Liste ({len(df_in)} Delege)"
+        if st.button("🗑️ Girilen Listeyi Temizle"):
+            st.session_state.manual_delegates = []
+            st.rerun()            
 elif input_mode == "📂 Excel / CSV Dosyası Yükle":
     with st.expander("📋 Örnek Excel Formatı ve Sütun Kuralları", expanded=True):
         st.markdown(
