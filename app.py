@@ -750,43 +750,91 @@ if input_mode == "✍️ Elle / Form ile Giriş (Bireysel veya Delegasyon)":
         """,
         height=28,
     )
+    if "mun_cat" not in st.session_state:
+        st.session_state.mun_cat = "uni"
+    if "temp_confs" not in st.session_state:
+        st.session_state.temp_confs = []
 
+    st.markdown("**1️⃣ Katıldığı MUN Kategorisini Seçin**")
+    b1, b2, b3, b4 = st.columns(4)
+    if b1.button("🎓 Üniversite MUN", use_container_width=True, type="primary" if st.session_state.mun_cat == "uni" else "secondary"):
+        st.session_state.mun_cat = "uni"
+    if b2.button("📚 Uni Training", use_container_width=True, type="primary" if st.session_state.mun_cat == "train" else "secondary"):
+        st.session_state.mun_cat = "train"
+    if b3.button("🏫 Önemli Lise MUN", use_container_width=True, type="primary" if st.session_state.mun_cat == "hs" else "secondary"):
+        st.session_state.mun_cat = "hs"
+    if b4.button("➕ Diğer", use_container_width=True, type="primary" if st.session_state.mun_cat == "other" else "secondary"):
+        st.session_state.mun_cat = "other"
+
+    role_options = [
+        "Delege (Ödül Yok)",
+        "Best Delegate",
+        "Outstanding Delegate",
+        "Honorable Mention",
+        "Chairboard",
+        "Executive Team",
+        "Admin / Press",
+    ]
+
+    sel_col1, sel_col2, sel_col3 = st.columns([2, 1.5, 1])
+    with sel_col1:
+        if st.session_state.mun_cat == "uni":
+            selected_conf = st.selectbox("Üniversite MUN Listesi", sorted(list(UNIVERSITY_MUNS)))
+        elif st.session_state.mun_cat == "train":
+            selected_conf = st.selectbox("Üniversite Training Listesi", sorted(list(UNIVERSITY_TRAINS)))
+        elif st.session_state.mun_cat == "hs":
+            selected_conf = st.selectbox("Önemli Lise MUN Listesi", sorted(list(MAJOR_HS_MUNS)))
+        else:
+            selected_conf = st.text_input("Diğer MUN Adı", placeholder="Örn: XYZMUN'26")
+
+    with sel_col2:
+        selected_role = st.selectbox("Ödül / Rol", role_options)
+
+    with sel_col3:
+        st.markdown("<div style='margin-top: 28px;'></div>", unsafe_allow_html=True)
+        if st.button("➕ Listeye Ekle", use_container_width=True):
+            if selected_conf and selected_conf.strip():
+                conf_entry = (
+                    selected_conf.strip()
+                    if selected_role == "Delege (Ödül Yok)"
+                    else f"{selected_conf.strip()} ({selected_role})"
+                )
+                st.session_state.temp_confs.append(conf_entry)
+            else:
+                st.warning("Lütfen bir konferans adı girin.")
+
+    if st.session_state.temp_confs:
+        st.caption("**Bu delegeye eklenen konferanslar:** " + " | ".join(st.session_state.temp_confs))
+        if st.button("↩️ Eklenen Konferansları Sıfırla"):
+            st.session_state.temp_confs = []
+            st.rerun()
+
+    st.markdown("---")
     with st.form("manual_delegate_form", clear_on_submit=True):
-        st.markdown("**➕ Yeni Delege Ekle**")
-        col_a, col_b = st.columns([1, 2])
-        d_name = col_a.text_input("Ad Soyad *", placeholder="Örn: Ege Eratlı")
-        d_confs = col_b.text_input(
-            "Katıldığı MUN'lar ( '|' ile ayırın, ödül/rolü parantez içine yazın )",
-            placeholder="Örn: ITUMUN'26 (Executive Team) | BOGAZICIMUN'26 (Best Delegate) | HASTRAIN'25",
-        )
+        st.markdown("**2️⃣ Delege Bilgileri ve Tercihler**")
+        d_name = st.text_input("Ad Soyad *", placeholder="Örn: Ege Eratlı")
         p1_col, p2_col, p3_col = st.columns(3)
         p1 = p1_col.selectbox("1. Komite Tercihi", comm_options, index=0)
         p2 = p2_col.selectbox("2. Komite Tercihi", comm_options, index=1)
         p3 = p3_col.selectbox("3. Komite Tercihi", comm_options, index=2)
 
-        submitted = st.form_submit_button("Listeye Delege Ekle")
+        submitted = st.form_submit_button("✅ Delegeyi Ana Listeye Kaydet", type="primary")
         if submitted:
             if d_name.strip():
+                confs_combined = " | ".join(st.session_state.temp_confs)
                 st.session_state.manual_delegates.append({
                     "Full Name": d_name.strip(),
-                    "Conferences": d_confs.strip(),
+                    "Conferences": confs_combined,
                     "Motivation Letter": shared_mot_input.strip(),
                     "Pref 1": p1,
                     "Pref 2": p2,
                     "Pref 3": p3,
                 })
+                st.session_state.temp_confs = []
                 st.success(f"**{d_name.strip()}** listeye eklendi!")
+                st.rerun()
             else:
                 st.warning("Lütfen delege adını boş bırakmayın.")
-
-    if st.session_state.manual_delegates:
-        for item in st.session_state.manual_delegates:
-            item["Motivation Letter"] = shared_mot_input.strip()
-        df_in = pd.DataFrame(st.session_state.manual_delegates)
-        source_label = f"Elle Girilen Liste ({len(df_in)} Delege)"
-        if st.button("🗑️ Girilen Listeyi Temizle"):
-            st.session_state.manual_delegates = []
-            st.rerun()
 
 elif input_mode == "📂 Excel / CSV Dosyası Yükle":
     with st.expander("📋 Örnek Excel Formatı ve Sütun Kuralları", expanded=True):
