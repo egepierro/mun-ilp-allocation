@@ -35,6 +35,7 @@ CHAIRBOARD_MULTIPLIER = 2.0
 ADMIN_PRESS_MULTIPLIER = 0.8
 UNI_MULTIPLIER = 1.5
 UNI_TRAIN_MULTIPLIER = 1.25
+MAJOR_HS_MULTIPLIER = 1.10
 HS_MULTIPLIER = 1.0
 
 EXEC_PATTERN = re.compile(
@@ -156,7 +157,8 @@ def normalize_conf_name(name):
 @st.cache_data
 def load_external_databases():
     uni_muns = {"ITUMUN", "BOGAZICIMUN", "MUNDP"}
-    uni_trains = {"BOUNTRAIN", "HASTRAIN", "ITUMUNTRAIN"}
+    uni_trains = {"MARMARAMUNTRAIN", "HASTRAIN", "ITUMUNTRAIN"}
+    major_hs_muns = {"CALMUN", "RCIMUN", "MUNDP"}
     if os.path.exists("university_muns.csv"):
         df_u = pd.read_csv("university_muns.csv")
         if "Conference_Name" in df_u.columns:
@@ -167,10 +169,15 @@ def load_external_databases():
         if "Conference_Name" in df_t.columns:
             for c in df_t["Conference_Name"].dropna():
                 uni_trains.add(normalize_conf_name(str(c)))
-    return uni_muns, uni_trains
+    if os.path.exists("major_hs_muns.csv"):
+        df_h = pd.read_csv("major_hs_muns.csv")
+        if "Conference_Name" in df_h.columns:
+            for c in df_h["Conference_Name"].dropna():
+                major_hs_muns.add(normalize_conf_name(str(c)))
+    return uni_muns, uni_trains, major_hs_muns
 
 
-UNIVERSITY_MUNS, UNIVERSITY_TRAINS = load_external_databases()
+UNIVERSITY_MUNS, UNIVERSITY_TRAINS, MAJOR_HS_MUNS = load_external_databases()
 
 
 def analyze_motivation_letter(text):
@@ -243,6 +250,10 @@ def get_conference_multiplier(conf_name, staff_role=None):
         return UNI_MULTIPLIER, "University"
     if get_close_matches(clean_conf, list(UNIVERSITY_MUNS), n=1, cutoff=0.85):
         return UNI_MULTIPLIER, "University"
+    if clean_conf in MAJOR_HS_MUNS:
+        return MAJOR_HS_MULTIPLIER, "Major High School"
+    if get_close_matches(clean_conf, list(MAJOR_HS_MUNS), n=1, cutoff=0.85):
+        return MAJOR_HS_MULTIPLIER, "Major High School"
     return HS_MULTIPLIER, "High School"
 
 
@@ -694,7 +705,6 @@ input_mode = st.radio(
 )
 
 with st.sidebar:
-    st.caption(f"📚 Harici DB: {len(UNIVERSITY_MUNS)} Üniversite MUN | {len(UNIVERSITY_TRAINS)} Training")
     st.subheader("📋 Komite Kapasite & Barajları")
     comm_table = pd.DataFrame([
         {"Komite": k, "Kapasite": v["max_capacity"], "Taban Puan": v["min_score"], "Zorluk": v["difficulty_weight"]}
